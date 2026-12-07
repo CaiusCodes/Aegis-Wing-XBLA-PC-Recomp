@@ -25,4 +25,8 @@ void ApplyTitlePromptText(uint32_t buffer);
 // UI thread, once per frame: refreshes whether a gamepad is connected.
 void UpdateTitlePrompt();
 
+// Whether a gamepad was connected at the last UpdateTitlePrompt (any thread;
+// true until the first check, as the retail prompts assume a controller).
+bool GamepadConnected();
+
 }  // namespace aegis_wing

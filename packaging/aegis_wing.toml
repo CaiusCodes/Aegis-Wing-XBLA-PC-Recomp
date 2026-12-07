@@ -14,4 +14,3 @@ show_fps = false
 # Keyboard fallback: arrows are the D-pad, Space is A/Confirm, Shift is
 # B/Back, and Escape is Start/Pause.
 mnk_mode = true
-readback_resolve = "fast"

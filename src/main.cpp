@@ -157,10 +157,19 @@ REXCVAR_DEFINE_BOOL(aw_test_drive, false, "AegisWing",
 
 // Testing only: a comma-separated list of controller presses and waits played
 // inside the game from the start, e.g. "12,A,3,Down,A". A number waits that
-// many seconds; A, B, Start, Up, Down, Left, Right press that button. Each
-// step is logged as "[test-script]". Empty (off) by default.
+// many seconds; A, B, Start, Up, Down, Left, Right press that button (menu
+// keystrokes); Fire:N holds A for N seconds and Weave:N also sweeps the stick
+// (gameplay). Each step is logged as "[test-script]". Empty (off) by default.
 REXCVAR_DEFINE_STRING(aw_test_script, "", "AegisWing",
                       "Testing: controller presses and waits to play from the start");
+
+// Resolve readback in the menus, as 0.9 had it (AegisWingApp::
+// ApplyReadbackToGpu). Off: it cost up to 11 ms of GPU a frame in the menus
+// and nothing the game draws needs it. Kept as a switch in case a menu's text
+// ever goes missing on some PC.
+REXCVAR_DEFINE_BOOL(aw_menu_readback, false, "AegisWing",
+                    "Copy GPU resolves back to game memory while menus are up (slower; only "
+                    "for missing menu text)");
 
 REXCVAR_DEFINE_BOOL(aw_sleep_in_waits, true, "AegisWing",
                     "Let the game's GPU waits sleep in 0.5 ms steps instead of spinning a "

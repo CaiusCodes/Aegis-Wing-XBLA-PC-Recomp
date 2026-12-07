@@ -46,6 +46,7 @@ enum Row : int {
 constexpr std::array<std::string_view, 3> kUpscalingNames = {"Off", "Sharpen", "FSR"};
 constexpr std::array<std::string_view, 3> kAntiAliasingNames = {"Off", "FXAA", "FXAA Extreme"};
 constexpr std::array<std::string_view, 3> kRenderScaleNames = {"1x", "2x", "3x"};
+constexpr std::array<std::string_view, 3> kVSyncNames = {"Off", "On", "G-Sync / FreeSync"};
 constexpr std::array<std::string_view, kRowCount> kLabels = {
     "Player Name", "Sound Volume", "Music Volume", "Display Mode", "Resolution",
     "Render Scale", "VSync", "Upscaling", "Anti-Aliasing", "Show FPS", "Display", "Keyboard Controls", "Check for Updates"};
@@ -56,7 +57,7 @@ constexpr std::array<std::string_view, kRowCount> kDescriptions = {
     "Choose between a desktop window and full-screen play.",
     "Set the output resolution used by the PC version.",
     "Draws the game sharper on faster graphics cards. Leaving Settings restarts the game.",
-    "Synchronize frames to the display to prevent screen tearing.",
+    "On stops tearing. G-Sync / FreeSync: smoothest on variable refresh screens.",
     "Off keeps the original look; Sharpen (AMD CAS) and FSR (AMD FSR 1) sharpen it.",
     "Smooths jagged edges. FXAA is light; FXAA Extreme smooths more.",
     "Display the live frame rate in the corner of the screen.",
@@ -367,7 +368,7 @@ void AegisWingPcSettingsDialog::Open() {
   music_volume_ = AegisWingApp::GetPcMusicVolume();
   display_mode_ = AegisWingApp::GetPcFullscreen() ? 1 : 0;
   resolution_ = AegisWingApp::GetPcResolutionIndex();
-  vsync_ = AegisWingApp::GetPcVSync();
+  vsync_mode_ = AegisWingApp::GetPcVSyncMode();
   upscaling_ = AegisWingApp::GetPcUpscalingIndex();
   render_scale_ = AegisWingApp::GetPcRenderScale();
   anti_aliasing_ = AegisWingApp::GetPcAntiAliasingIndex();
@@ -604,8 +605,9 @@ void AegisWingPcSettingsDialog::ChangeSelectedSetting(int direction) {
       AegisWingApp::SetPcRenderScale(render_scale_);
       break;
     case kRowVSync:
-      vsync_ = !vsync_;
-      AegisWingApp::SetPcVSync(vsync_);
+      // Off, On, G-Sync / FreeSync.
+      vsync_mode_ = (vsync_mode_ + direction + 3) % 3;
+      AegisWingApp::SetPcVSyncMode(vsync_mode_);
       break;
     case kRowUpscaling:
       upscaling_ = (upscaling_ + direction + 3) % 3;
@@ -636,6 +638,13 @@ void AegisWingPcSettingsDialog::ChangeSelectedSetting(int direction) {
 void AegisWingPcSettingsDialog::TestSelectUpdatesRow() {
   if (visible_ && !closing_ && !keys_page_ && !display_page_) {
     selected_row_ = kRowUpdates;
+    UpdateGuestInputBlock();
+  }
+}
+
+void AegisWingPcSettingsDialog::TestSelectVSyncRow() {
+  if (visible_ && !closing_ && display_page_) {
+    selected_row_ = kRowVSync;
     UpdateGuestInputBlock();
   }
 }
@@ -1290,7 +1299,7 @@ void AegisWingPcSettingsDialog::OnDraw(ImGuiIO& io) {
                          : std::string_view("Fullscreen"),
       kResolutions[static_cast<size_t>(std::clamp(resolution_, 0, 3))],
       render_scale_value,
-      vsync_ ? std::string_view("On") : std::string_view("Off"),
+      kVSyncNames[static_cast<size_t>(std::clamp(vsync_mode_, 0, 2))],
       kUpscalingNames[static_cast<size_t>(std::clamp(upscaling_, 0, 2))],
       kAntiAliasingNames[static_cast<size_t>(std::clamp(anti_aliasing_, 0, 2))],
       show_fps_ ? std::string_view("On") : std::string_view("Off"),

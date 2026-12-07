@@ -159,6 +159,8 @@ void ApplyTitlePromptText(uint32_t buffer) {
   out[kText.size() * 2 + 1] = 0;
 }
 
+bool GamepadConnected() { return gamepad_connected.load(std::memory_order_relaxed); }
+
 void UpdateTitlePrompt() {
   auto* input_system =
       static_cast<rex::input::InputSystem*>(AegisWingApp::GetPcInputSystem());

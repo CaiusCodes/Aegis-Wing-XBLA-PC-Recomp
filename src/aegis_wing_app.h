@@ -38,6 +38,7 @@
 
 #include "aegis_wing_crash_report.h"
 #include "aegis_wing_high_scores.h"
+#include "aegis_wing_keycap.h"
 #include "aegis_wing_menu_pointer.h"
 #include "aegis_wing_paths.h"
 #include "aegis_wing_system_info.h"
@@ -302,13 +303,12 @@ class AegisWingApp : public rex::ReXApp {
     return false;
   }
 
-  // Resolve readback ("fast", forced in OnPreSetup) is kept for the menus'
-  // text. In a level it cost ~11 ms of GPU time a frame (Level 1, RTX 4070
-  // Ti: 82% busy with it, 27% without) for nothing the game reads, so it is
-  // paused after a second of uninterrupted gameplay and back on the moment
-  // anything else (pause, game over, stats, loading, menus) is in front.
-  // UI thread, every frame.
+  // Only with aw_menu_readback (off by default, see ApplyReadbackToGpu):
+  // readback on in the menus, paused after a second of uninterrupted
+  // gameplay and back on the moment anything else (pause, game over, stats,
+  // loading, menus) is in front. UI thread, every frame.
   static void UpdateReadbackForScene() {
+    if (!IsMenuReadbackOn()) return;  // off everywhere (ApplyReadbackToGpu)
     auto* memory = GetGuestMemory();
     const bool gameplay = memory && aegis_wing::IsLevelSceneInFront(memory) &&
                           !IsHighScoresOpen() && !IsPcSettingsOpen() && !IsPauseConfirmOpen();
@@ -564,6 +564,11 @@ class AegisWingApp : public rex::ReXApp {
     return app && app->runtime() ? app->runtime()->input_system() : nullptr;
   }
 
+  static rex::Runtime* GetRuntime() {
+    auto* app = current_instance_;
+    return app ? app->runtime() : nullptr;
+  }
+
   static rex::memory::Memory* GetGuestMemory() {
     auto* app = current_instance_;
     return app && app->runtime() ? app->runtime()->memory() : nullptr;
@@ -610,6 +615,24 @@ class AegisWingApp : public rex::ReXApp {
 
   static void SetPcVSync(bool enabled) {
     rex::cvar::SetFlagByName("vsync", enabled ? "true" : "false");
+    SavePcSettings();
+  }
+
+  // VSync row: 0 Off (no sync; the game's frame rate is unlimited, as its
+  // speed follows real time), 1 On, 2 G-Sync / FreeSync: the game stays at
+  // 60 (fixed_guest_vblank) and frames are presented as soon as they are
+  // ready (tearing allowed), so a variable-refresh screen refreshes exactly
+  // with each frame. On a fixed 144/165 Hz screen, On cannot divide 60 FPS
+  // evenly (frames show for two or three refreshes), which looks uneven.
+  // Neither mode changes the game's clock, so LAN timing is unaffected.
+  static int GetPcVSyncMode() {
+    if (GetPcVSync()) return 1;
+    return rex::cvar::GetFlagByName("fixed_guest_vblank") == "true" ? 2 : 0;
+  }
+
+  static void SetPcVSyncMode(int mode) {
+    rex::cvar::SetFlagByName("vsync", mode == 1 ? "true" : "false");
+    rex::cvar::SetFlagByName("fixed_guest_vblank", mode == 2 ? "true" : "false");
     SavePcSettings();
   }
 
@@ -803,11 +826,8 @@ class AegisWingApp : public rex::ReXApp {
 
   void OnPreSetup(rex::RuntimeConfig& config) override {
     aegis_wing::InstallCrashReporter();
-    // XUI builds and reuses a render-target-backed glyph atlas. A delayed or
-    // disabled resolve can permanently leave individual characters blank.
-    // Enforce delayed readback even if an older saved config lacks the key.
-    // This avoids the visible stalls caused by fully synchronous readback.
-    rex::cvar::SetFlagByName("readback_resolve", "fast");
+    // Resolve readback (readback_resolve) belongs to the GPU plugin, which is
+    // not loaded yet: ApplyReadbackToGpu sets it in OnCreateDialogs.
     // Render Scale (aw_render_scale, 1x by default for low-end PCs). The GPU
     // backend bakes the scale into its render-target/texture caches and
     // translated shaders at startup, so this run keeps the scale it starts
@@ -856,6 +876,7 @@ class AegisWingApp : public rex::ReXApp {
 
   void OnCreateDialogs(rex::ui::ImGuiDrawer* drawer) override {
     ApplyRenderScaleToGpu();
+    ApplyReadbackToGpu();
     // Players get their settings from the game's own Help & Options >
     // Settings panel, which applies and saves through the config system
     // directly. ReXGlue's developer overlays (F3 debug, F4 runtime settings,
@@ -917,6 +938,8 @@ class AegisWingApp : public rex::ReXApp {
     REXLOG_INFO("Aegis Wing PC v{}", AEGISWING_VERSION);
     aegis_wing::LogSystemInfo();
     aegis_wing::StartGameStepLog(GetGuestMemory());
+    // Keyboard players see their X key where the co-op prompt shows the X button.
+    aegis_wing::InstallKeycapPrompt();
     if (rex::cvar::GetFlagByName("aw_effect_selftest") == "true") {
       StartEffectSelfTest();
     }
@@ -948,10 +971,36 @@ class AegisWingApp : public rex::ReXApp {
         if (step == "A") key = VirtualKey::kXInputPadA;
         if (step == "B") key = VirtualKey::kXInputPadB;
         if (step == "Start") key = VirtualKey::kXInputPadStart;
-        if (step == "Up") key = VirtualKey::kXInputPadDpadUp;
-        if (step == "Down") key = VirtualKey::kXInputPadDpadDown;
-        if (step == "Left") key = VirtualKey::kXInputPadDpadLeft;
-        if (step == "Right") key = VirtualKey::kXInputPadDpadRight;
+        // Directions as stick keystrokes, as the keyboard sends them: the
+        // game's menus move focus on stick keys and mishandle D-pad ones
+        // (MnkInputDriver::EnqueueBoundPadKeystrokes).
+        if (step == "Up") key = VirtualKey::kXInputPadLThumbUp;
+        if (step == "Down") key = VirtualKey::kXInputPadLThumbDown;
+        if (step == "Left") key = VirtualKey::kXInputPadLThumbLeft;
+        if (step == "Right") key = VirtualKey::kXInputPadLThumbRight;
+        // Held input for gameplay tests (presses above are menu keystrokes,
+        // which the ship ignores): Fire:N holds A for N seconds; Weave:N also
+        // sweeps the stick up and down while firing.
+        if (step.rfind("Fire:", 0) == 0 || step.rfind("Weave:", 0) == 0) {
+          const bool weave = step[0] == 'W';
+          const double seconds = std::atof(step.c_str() + step.find(':') + 1);
+          REXLOG_INFO("[test-script] {}", step);
+          const auto end = std::chrono::steady_clock::now() +
+                           std::chrono::milliseconds(static_cast<int>(seconds * 1000));
+          int phase = 0;
+          while (std::chrono::steady_clock::now() < end) {
+            rex::input::mnk::MnkInputDriver::InjectButtons(0x1000 /* A */, 250);
+            if (weave) {
+              // 1.2 s up, 1.2 s down, with a little forward and back drift.
+              const int16_t ly = (phase / 6) % 2 ? -26000 : 26000;
+              const int16_t lx = (phase / 15) % 2 ? -9000 : 9000;
+              rex::input::mnk::MnkInputDriver::InjectStick(lx, ly, 250);
+            }
+            ++phase;
+            std::this_thread::sleep_for(std::chrono::milliseconds(200));
+          }
+          continue;
+        }
         if (step.rfind("Shot:", 0) == 0) {
           REXLOG_INFO("[test-script] {}", step);  // a capture marker for the test tools
           rex::FlushLogging();
@@ -969,6 +1018,15 @@ class AegisWingApp : public rex::ReXApp {
             });
           }
           REXLOG_INFO("[test-script] UpdatesRow");
+          continue;
+        }
+        if (step == "VSyncRow") {
+          if (auto* app = current_instance_) {
+            app->app_context().CallInUIThreadDeferred([app]() {
+              if (app->pc_settings_dialog_) app->pc_settings_dialog_->TestSelectVSyncRow();
+            });
+          }
+          REXLOG_INFO("[test-script] VSyncRow");
           continue;
         }
         if (step == "Display") {
@@ -1079,6 +1137,31 @@ class AegisWingApp : public rex::ReXApp {
   }
 
   inline static int render_scale_active_ = 0;
+
+  // Resolve readback copies every GPU resolve (about seven full-screen copies
+  // a frame in the menus, 18 MB) back into guest memory. Until 0.9.1 it was
+  // on in the menus, for XUI text that went missing in the first builds; the
+  // real cause of that was the lobby's memory leak (HANDOVER 6), and with it
+  // off every menu, the pause menu, Help & Options and the level stats draw
+  // the same. It cost 10-11 ms of GPU a frame in the menus (RTX 4070 Ti at
+  // full clock; a 3060 Ti at 3x dropped below 60 FPS there) and a 30-100 ms
+  // hitch each time it switched on or off. Off unless aw_menu_readback is
+  // set; readback_resolve_paused also overrides a "fast" saved by 0.9.
+  static void ApplyReadbackToGpu() {
+    if (IsMenuReadbackOn()) {
+      rex::cvar::SetFlagByName("readback_resolve", "fast");
+      REXLOG_INFO("[readback] menus: on (aw_menu_readback)");
+      return;
+    }
+    rex::cvar::SetFlagByName("readback_resolve", "none");
+    rex::cvar::SetFlagByName("readback_resolve_paused", "true");
+    REXLOG_INFO("[readback] off");
+  }
+
+  static bool IsMenuReadbackOn() {
+    static const bool on = rex::cvar::GetFlagByName("aw_menu_readback") == "true";
+    return on;
+  }
 
   // These are the two native volume fields used by the original Audio
   // Settings scene. Keeping the PC panel connected to them preserves the

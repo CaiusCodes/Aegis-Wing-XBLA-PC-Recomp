@@ -64,7 +64,9 @@ as well:
   Mouse             Point at menu items; left click is A, right click is B
 
 Without a controller connected, the title screen says "Press Any Key": any
-key or mouse click continues.
+key or mouse click continues, and the co-op prompt over the ships shows your
+X key instead of the controller's X button (the game picks the icon when it
+starts, so restart it after plugging a controller in or out).
 
 To change the keys, open Help & Options, Settings, Keyboard Controls. Pick
 an action, press Enter (or click it), then press the new key or mouse
@@ -91,7 +93,7 @@ GRAPHICS AND PERFORMANCE
 ------------------------
 
 The defaults are light, for low-end PCs. Help & Options, Settings, Display
-has (with Display Mode, Resolution, VSync and Show FPS):
+has (with Display Mode, Resolution and Show FPS):
   Render Scale    1x (1280x720, the default), 2x (2560x1440) or 3x
                   (3840x2160). Higher is sharper but needs a faster graphics
                   card. Leaving Settings restarts the game to apply it (from
@@ -100,6 +102,13 @@ has (with Display Mode, Resolution, VSync and Show FPS):
                   (AMD FSR 1). Applies at once.
   Anti-Aliasing   Off, FXAA or FXAA Extreme: smooths jagged edges. Applies
                   at once.
+  VSync           On (the default) prevents tearing. On a G-Sync or
+                  FreeSync screen (often 144 Hz and up) choose G-Sync /
+                  FreeSync for the smoothest 60 FPS: the screen follows the
+                  game's frames. Off can tear.
+
+Pick the Render Scale that matches your screen: 1x for 720p, 2x for 1440p,
+3x for 4K. A 1080p screen looks good at 2x.
 
 The game uses Direct3D 12 on NVIDIA graphics cards and Vulkan on others. To
 choose yourself, set gpu = "d3d12" or gpu = "vulkan" in

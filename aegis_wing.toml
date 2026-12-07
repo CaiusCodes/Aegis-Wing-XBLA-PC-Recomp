@@ -17,8 +17,3 @@ show_fps = false
 # Keyboard fallback for menus and gameplay. Arrow keys map to the D-pad;
 # Space is A/Confirm, Shift is B/Back, and Escape is Start/Pause.
 mnk_mode = true
-
-# Aegis Wing's XUI fonts are generated into render targets and then reused.
-# Delayed readback preserves one-time glyph updates without the per-resolve CPU
-# stall of full synchronization (for example, preventing "Start  ame").
-readback_resolve = "fast"

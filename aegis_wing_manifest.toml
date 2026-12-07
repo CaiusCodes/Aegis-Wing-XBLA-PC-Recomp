@@ -19,3 +19,32 @@ longjmp_address = 0x923DC320
 0x9222D578 = {}
 0x92118250 = {}
 0x9219D2C8 = {}
+# Functions reached only through vtables or other pointer tables, which the
+# scanner left as gaps between functions (2026-12-07; found by matching the
+# uncovered code against pointers in the image, CLAUDE_HANDOVER section 37).
+# 0x920B3F30 crashed the LAN host when a player left mid-level ("Call to
+# invalid or unregistered function"). The others are getters and this-
+# adjusting thunks of the same kind.
+0x9206E258 = {}
+0x920A1B78 = {}
+0x920B3060 = {}
+0x920B3F30 = {}
+0x9210A800 = {}
+0x9210A808 = {}
+0x9210B7B8 = {}
+0x921181C8 = {}
+0x92118200 = {}
+0x92118210 = {}
+0x92119318 = {}
+0x92119320 = {}
+0x92119330 = {}
+0x92119340 = {}
+0x92119370 = {}
+0x92119378 = {}
+0x9211A3C0 = {}
+0x9211A408 = {}
+0x92153528 = {}
+0x921FFB38 = {}
+0x921FFB40 = {}
+0x9223DFF8 = {}
+0x9238FAF8 = {}

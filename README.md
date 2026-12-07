@@ -45,7 +45,7 @@ The installation is portable, with imported game files, saves and settings store
 
 - **Native PC Rendering:** DirectX 12 on NVIDIA, Vulkan on other graphics cards
 - **Up to 4K resolution** with fullscreen and windowed modes
-- **60 FPS** gameplay with V-Sync and optional FPS counter
+- **60 FPS** gameplay with V-Sync, G-Sync / FreeSync support and an optional FPS counter
 - **Render Scale:** 1x, 2x or 3x
 - **AMD FSR 1** and **AMD CAS** upscaling and sharpening
 - **FXAA** anti-aliasing

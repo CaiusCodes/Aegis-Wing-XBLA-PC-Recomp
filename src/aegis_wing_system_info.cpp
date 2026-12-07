@@ -203,9 +203,12 @@ void LogSystemInfo() {
   REXLOG_INFO("[system] GPU: {}", GpuText());
   for (const auto& line : DisplayLines()) REXLOG_INFO("[system] {}", line);
   auto flag = [](const char* name) { return rex::cvar::GetFlagByName(name); };
+  const char* vsync_mode = flag("vsync") == "true"                 ? "on"
+                           : flag("fixed_guest_vblank") == "true" ? "g-sync/freesync"
+                                                                  : "off";
   REXLOG_INFO("[system] settings: gpu {}, fullscreen {}, vsync {}, render scale {}x, "
               "upscaling {}, anti-aliasing {}, window {} x {}",
-              flag("gpu"), flag("fullscreen"), flag("vsync"), flag("aw_render_scale"),
+              flag("gpu"), flag("fullscreen"), vsync_mode, flag("aw_render_scale"),
               flag("present_effect"), flag("swap_post_effect"), flag("video_mode_width"),
               flag("video_mode_height"));
 }

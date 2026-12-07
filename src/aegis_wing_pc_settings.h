@@ -28,6 +28,8 @@ class AegisWingPcSettingsDialog final : public rex::ui::ImGuiDialog {
   }
   // Testing (aw_test_script "UpdatesRow"): highlights Check for Updates.
   void TestSelectUpdatesRow();
+  // Testing (aw_test_script "VSyncRow"): highlights VSync on the Display page.
+  void TestSelectVSyncRow();
 
  // This dialog lives all game (it also keeps the menu mouse mode, the
   // version label and the title prompt up to date). Closed, it only needs to
@@ -109,7 +111,7 @@ class AegisWingPcSettingsDialog final : public rex::ui::ImGuiDialog {
   int render_scale_ = 1;
   int anti_aliasing_ = 0;
   int resolution_ = 1;
-  bool vsync_ = true;
+  int vsync_mode_ = 1;  // 0 Off, 1 On, 2 G-Sync / FreeSync
   bool show_fps_ = false;
   uint32_t previous_gamepad_buttons_ = 0;
   uint32_t previous_help_gamepad_buttons_ = 0;

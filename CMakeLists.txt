@@ -57,6 +57,7 @@ set(AEGISWING_SOURCES
     src/aegis_wing_pc_settings.cpp
     src/aegis_wing_menu_pointer.cpp
     src/aegis_wing_title_prompt.cpp
+    src/aegis_wing_keycap.cpp
     src/aegis_wing_high_scores.cpp
     src/aegis_wing_score_capture.cpp
     src/aegis_wing_usbcam.cpp
