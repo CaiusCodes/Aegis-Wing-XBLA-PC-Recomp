@@ -89,40 +89,42 @@ index 0000000000000000000000000000000000000000..03a10d586cbd3f80e874030d1c2015c4
 +
 +}  // namespace rex::diag
 diff --git a/include/rex/filesystem/vfs.h b/include/rex/filesystem/vfs.h
-index 96f86fe4bf7707c16bb5005b97270b821a0758a1..84bf20e1b4eef062f8218c53b1e3b2b8565a988d 100644
+index 96f86fe4bf7707c16bb5005b97270b821a0758a1..0f58be696c2da1380e18f38af6a6b06ac1cc4e47 100644
 --- a/include/rex/filesystem/vfs.h
 +++ b/include/rex/filesystem/vfs.h
-@@ -11,8 +11,10 @@
+@@ -11,7 +11,9 @@
  
  #pragma once
  
 +#include <functional>
  #include <memory>
++#include <span>
  #include <string>
-+#include <string_view>
  #include <unordered_map>
  #include <vector>
- 
-@@ -40,6 +42,14 @@ class VirtualFileSystem {
+@@ -40,6 +42,17 @@ class VirtualFileSystem {
  
    Entry* ResolvePath(const std::string_view path);
  
-+  // A title can swap a guest file for one of its own: called with each
-+  // resolved path (symlinks followed, e.g. "\Device\Harddisk0\Partition1\
-+  // Media\Textures\X.png"), it returns another path to use instead, or an
-+  // empty string to keep the path. Runs under the VFS lock: it must be quick
-+  // and must not call back into the VFS. Set it before the guest starts.
-+  using PathRedirect = std::function<std::string(std::string_view path)>;
-+  void SetPathRedirect(PathRedirect redirect) { path_redirect_ = std::move(redirect); }
++  // A title can change what the guest reads from a file without changing the
++  // file: called after every successful guest read (NtReadFile and friends)
++  // with the file's entry, the byte offset of the read and the bytes read,
++  // which it may rewrite in place. Runs on the reading thread, outside the
++  // VFS lock: it must be quick and must not call back into the VFS. Set it
++  // before the guest starts.
++  using ReadFilter =
++      std::function<void(const Entry& entry, uint64_t offset, std::span<uint8_t> data)>;
++  void SetReadFilter(ReadFilter filter) { read_filter_ = std::move(filter); }
++  const ReadFilter& read_filter() const { return read_filter_; }
 +
    Entry* CreatePath(const std::string_view path, uint32_t attributes);
    bool DeletePath(const std::string_view path);
  
-@@ -52,6 +62,7 @@ class VirtualFileSystem {
+@@ -52,6 +65,7 @@ class VirtualFileSystem {
    rex::thread::global_critical_region global_critical_region_;
    std::vector<std::unique_ptr<Device>> devices_;
    std::unordered_map<std::string, std::string> symlinks_;
-+  PathRedirect path_redirect_;
++  ReadFilter read_filter_;
  
    bool ResolveSymbolicLink(const std::string_view path, std::string& result);
  };
@@ -773,10 +775,10 @@ index 0000000000000000000000000000000000000000..87bf22e635d152564907946b8c852475
 +}  // namespace rex::kernel::xam::leaderboards
 diff --git a/include/rex/kernel/xam/netplay.h b/include/rex/kernel/xam/netplay.h
 new file mode 100644
-index 0000000000000000000000000000000000000000..b04472dc177e5a7b74222743a94e721775250f17
+index 0000000000000000000000000000000000000000..f5c565728da6e18f0a62adc2ee51f4e2e131b5a8
 --- /dev/null
 +++ b/include/rex/kernel/xam/netplay.h
-@@ -0,0 +1,253 @@
+@@ -0,0 +1,255 @@
 +/**
 + * ReXGlue runtime - Xbox LIVE Private Match over the local network.
 + *
@@ -841,12 +843,14 @@ index 0000000000000000000000000000000000000000..b04472dc177e5a7b74222743a94e7217
 +uint32_t LoopbackAddress();
 +
 +// The XUID and gamertag the title sees. With Private Match on, each PC gets
-+// its own stable XUID (players in one match must differ) and the Windows user
-+// name or net_player_name; saves keep using the profile's own XUID.
++// its own stable XUID (players in one match must differ; never derived from
++// the host or user name) and net_player_name; saves keep using the profile's
++// own XUID.
 +uint64_t PlayerXuid(uint64_t profile_xuid);
 +std::string PlayerName(const std::string& profile_name);
 +// The name this PC would use online whether or not online play is on, for a
-+// settings screen to show: net_player_name, else the Windows user name.
++// settings screen to show: net_player_name, else the profile name (never the
++// OS user name: other players see it).
 +std::string ConfiguredPlayerName(const std::string& profile_name);
 +
 +void RandomBytes(uint8_t* out, size_t size);
@@ -1886,51 +1890,10 @@ index d0dce004c8f59437092bba3ccba11dc8011b36b4..66504008886d542e11e056656db5b93a
  
  X_STATUS HostPathEntry::RenameEntryInternal(const std::vector<std::string_view>& path_parts) {
 diff --git a/src/filesystem/virtual_file_system.cpp b/src/filesystem/virtual_file_system.cpp
-index a1b4dad9fb163fc002067c5a0d0be78999274446..a597e3a0ee6d982f106de20f39f73f401e954915 100644
+index a1b4dad9fb163fc002067c5a0d0be78999274446..682b23d9fc733ad5a3afdd09021db95b8292897e 100644
 --- a/src/filesystem/virtual_file_system.cpp
 +++ b/src/filesystem/virtual_file_system.cpp
-@@ -114,6 +114,12 @@ Entry* VirtualFileSystem::ResolvePath(const std::string_view path) {
-   if (had_symlink) {
-     normalized_path = resolved_path;
-   }
-+  // A title's replacement for this file, if it has one (SetPathRedirect).
-+  if (path_redirect_) {
-+    if (std::string redirected = path_redirect_(normalized_path); !redirected.empty()) {
-+      normalized_path = std::move(redirected);
-+    }
-+  }
- 
-   // Find the device.
-   auto it = std::find_if(devices_.cbegin(), devices_.cend(), [&](const auto& d) {
-@@ -192,10 +198,26 @@ bool VirtualFileSystem::DeletePath(const std::string_view path) {
-   return parent->Delete(entry);
- }
- 
--X_STATUS VirtualFileSystem::OpenFile(Entry* root_entry, const std::string_view path,
-+X_STATUS VirtualFileSystem::OpenFile(Entry* root_entry, const std::string_view requested_path,
-                                      FileDisposition creation_disposition, uint32_t desired_access,
-                                      bool is_directory, bool is_non_directory, File** out_file,
-                                      FileAction* out_action) {
-+  // A title's replacement for this file, if it has one (SetPathRedirect). An
-+  // open resolves the folder and then looks the name up in it, so ResolvePath
-+  // never sees the whole path: the redirect is applied here, before the split.
-+  std::string redirected_path;
-+  if (!root_entry && path_redirect_) {
-+    auto global_lock = global_critical_region_.Acquire();
-+    std::string full_path = rex::string::utf8_canonicalize_guest_path(requested_path);
-+    std::string resolved_path;
-+    if (ResolveSymbolicLink(full_path, resolved_path)) {
-+      full_path = std::move(resolved_path);
-+    }
-+    redirected_path = path_redirect_(full_path);
-+  }
-+  const std::string_view path =
-+      redirected_path.empty() ? requested_path : std::string_view(redirected_path);
-+
-   // TODO(gibbed): should 'is_directory' remain as a bool or should it be
-   // flipped to a generic FileAttributeFlags?
- 
-@@ -292,11 +314,12 @@ X_STATUS VirtualFileSystem::OpenFile(Entry* root_entry, const std::string_view p
+@@ -292,11 +292,12 @@ X_STATUS VirtualFileSystem::OpenFile(Entry* root_entry, const std::string_view p
          assert_always();
          return X_STATUS_ACCESS_DENIED;
        case FileDisposition::kSuperscede:
@@ -1947,7 +1910,7 @@ index a1b4dad9fb163fc002067c5a0d0be78999274446..a597e3a0ee6d982f106de20f39f73f40
          *out_action = FileAction::kSuperseded;
          break;
        case FileDisposition::kOpen:
-@@ -306,12 +329,11 @@ X_STATUS VirtualFileSystem::OpenFile(Entry* root_entry, const std::string_view p
+@@ -306,12 +307,11 @@ X_STATUS VirtualFileSystem::OpenFile(Entry* root_entry, const std::string_view p
          break;
        case FileDisposition::kOverwrite:
        case FileDisposition::kOverwriteIf:
@@ -5292,7 +5255,7 @@ index 3593403f6a386ea049329acca1c464d463afc80b..6eb68ca1b09fe9536c21f0438ff39cfa
  
 diff --git a/src/kernel/xam/local_leaderboards.cpp b/src/kernel/xam/local_leaderboards.cpp
 new file mode 100644
-index 0000000000000000000000000000000000000000..7fc984d342abd1c9930f0dee53a673ae3fc08d4a
+index 0000000000000000000000000000000000000000..019513bb4fd7613fcf6d3aa8e9dd18f62ce9f18c
 --- /dev/null
 +++ b/src/kernel/xam/local_leaderboards.cpp
 @@ -0,0 +1,552 @@
@@ -5615,8 +5578,8 @@ index 0000000000000000000000000000000000000000..7fc984d342abd1c9930f0dee53a673ae
 +  // that one, so both count as the player on this PC.
 +  const uint64_t online_xuid = netplay::PlayerXuid(profile->xuid());
 +  if (xuid && xuid != profile->xuid() && xuid != online_xuid) return {};
-+  // The same name XamUserGetName reports (net_player_name, else the Windows
-+  // user name), so a recorded score carries the name the title showed.
++  // The same name XamUserGetName reports (net_player_name, else the profile
++  // name), so a recorded score carries the name the title showed.
 +  return netplay::PlayerName(profile->name());
 +}
 +
@@ -6491,10 +6454,10 @@ index 0f6aa34ca1131cc0c8f36708a49c269d21d8d49f..e8d9a787a2967863fa1dfd4d636e5659
  REX_EXPORT_STUB(__imp__NetDll_XmlDownloadGetReceivedDataSize);
 diff --git a/src/kernel/xam/xam_netplay.cpp b/src/kernel/xam/xam_netplay.cpp
 new file mode 100644
-index 0000000000000000000000000000000000000000..6679d506e226f833cf2d03976dc7def8bda54c9e
+index 0000000000000000000000000000000000000000..c12d06fd73e4a6fe3e76127c7c6da82329e73651
 --- /dev/null
 +++ b/src/kernel/xam/xam_netplay.cpp
-@@ -0,0 +1,1976 @@
+@@ -0,0 +1,2000 @@
 +/**
 + * ReXGlue runtime - Xbox LIVE Private Match over the local network.
 + * See rex/kernel/xam/netplay.h.
@@ -6532,6 +6495,7 @@ index 0000000000000000000000000000000000000000..6679d506e226f833cf2d03976dc7def8
 +#include <ws2tcpip.h>  // NOLINT(build/include_order)
 +#include <iphlpapi.h>  // NOLINT(build/include_order)
 +#pragma comment(lib, "iphlpapi.lib")
++#pragma comment(lib, "advapi32.lib")  // RegGetValueA (MachineSecret)
 +#else
 +#include <arpa/inet.h>
 +#include <netdb.h>
@@ -6556,8 +6520,7 @@ index 0000000000000000000000000000000000000000..6679d506e226f833cf2d03976dc7def8
 +                      "IPv4 address of a Private Match host to ask directly, instead of "
 +                      "searching the local network.");
 +REXCVAR_DEFINE_STRING(net_player_name, "", "Network",
-+                      "Name other players see in Private Match. Empty uses the Windows user "
-+                      "name.");
++                      "Name other players see in Private Match. Empty uses the profile name.");
 +REXCVAR_DEFINE_STRING(net_relay_server, "", "Network",
 +                      "Online server (host or host:port) for internet play. Empty plays on the "
 +                      "local network only.");
@@ -7799,6 +7762,36 @@ index 0000000000000000000000000000000000000000..6679d506e226f833cf2d03976dc7def8
 +  return htonl(INADDR_LOOPBACK);
 +}
 +
++// The OS's random per-install machine ID (Windows MachineGuid, Linux
++// /etc/machine-id); random bytes for this run if there is none.
++static std::string MachineSecret() {
++  std::string id;
++#if REX_PLATFORM_WIN32
++  char value[128] = {};
++  DWORD size = sizeof(value);
++  if (RegGetValueA(HKEY_LOCAL_MACHINE, "SOFTWARE\\Microsoft\\Cryptography", "MachineGuid",
++                   RRF_RT_REG_SZ | RRF_SUBKEY_WOW6464KEY, nullptr, value, &size) == ERROR_SUCCESS) {
++    id = value;
++  }
++#else
++  for (const char* path : {"/etc/machine-id", "/var/lib/dbus/machine-id"}) {
++    if (FILE* file = std::fopen(path, "r")) {
++      char value[128] = {};
++      if (std::fgets(value, sizeof(value), file)) id = value;
++      std::fclose(file);
++    }
++    while (!id.empty() && (id.back() == '\n' || id.back() == '\r')) id.pop_back();
++    if (!id.empty()) break;
++  }
++#endif
++  if (id.empty()) {
++    uint8_t bytes[16];
++    RandomBytes(bytes, sizeof(bytes));
++    id.assign(reinterpret_cast<const char*>(bytes), sizeof(bytes));
++  }
++  return id;
++}
++
 +// The identity the title sees does not depend on whether online play is on.
 +// The title reads its XUID and gamertag once, early; if they changed later -
 +// when the player picks an online match - it decides the profile signed out
@@ -7810,10 +7803,10 @@ index 0000000000000000000000000000000000000000..6679d506e226f833cf2d03976dc7def8
 +  }
 +  static const uint64_t xuid = [] {
 +    // Stable per PC, and per net_address so two copies on one PC differ.
-+    EnsureWinsock();
-+    char host[256] = {};
-+    gethostname(host, sizeof(host) - 1);
-+    const std::string seed = std::string(host) + "|" + REXCVAR_GET(net_address) + "|" +
++    // Other players see this XUID, so it must not reveal anything about the
++    // PC: the seed is the OS's random machine ID (128 bits, which 48 bits of
++    // hash cannot be traced back to), never the host or user name.
++    const std::string seed = MachineSecret() + "|" + REXCVAR_GET(net_address) + "|" +
 +                             REXCVAR_GET(net_player_name);
 +    uint64_t hash = 0xCBF29CE484222325ull;  // FNV-1a
 +    for (unsigned char c : seed) {
@@ -7830,14 +7823,8 @@ index 0000000000000000000000000000000000000000..6679d506e226f833cf2d03976dc7def8
 +}
 +
 +std::string ConfiguredPlayerName(const std::string& profile_name) {
++  // Never the OS user name: other players see this one.
 +  std::string name = REXCVAR_GET(net_player_name);
-+  if (name.empty()) {
-+    const char* user = std::getenv("USERNAME");
-+    if (!user) {
-+      user = std::getenv("USER");
-+    }
-+    name = user ? user : "";
-+  }
 +  if (name.empty()) {
 +    return profile_name;
 +  }
@@ -9182,6 +9169,40 @@ index bd6c7973a155710b8a6f7d8503a39b19123fafa1..d0c7bfd8a8ab46d734def90461baecfb
      return X_ERROR_ACCESS_DENIED;
    }
  
+diff --git a/src/system/xfile.cpp b/src/system/xfile.cpp
+index 4179e8b279d0f17f00e5b289a4daf383d3e82401..303cae65a4894e274f8d46ba4ff36e789bf99ae2 100644
+--- a/src/system/xfile.cpp
++++ b/src/system/xfile.cpp
+@@ -155,14 +155,21 @@ X_STATUS XFile::ReadInternal(uint32_t buffer_guest_address, uint32_t buffer_leng
+                                         memory::PageAccess::kReadWrite) {
+           result = X_STATUS_ACCESS_VIOLATION;
+         } else {
+-          result = file_->ReadSync(
+-              std::span<uint8_t>(
+-                  buffer_physical_heap
+-                      ? memory()->TranslatePhysical(
+-                            buffer_physical_heap->GetPhysicalAddress(buffer_guest_address))
+-                      : memory()->TranslateVirtual(buffer_guest_address),
+-                  buffer_length),
+-              size_t(byte_offset), &bytes_read);
++          uint8_t* host_buffer =
++              buffer_physical_heap
++                  ? memory()->TranslatePhysical(
++                        buffer_physical_heap->GetPhysicalAddress(buffer_guest_address))
++                  : memory()->TranslateVirtual(buffer_guest_address);
++          result = file_->ReadSync(std::span<uint8_t>(host_buffer, buffer_length),
++                                   size_t(byte_offset), &bytes_read);
++          if (XSUCCEEDED(result) && bytes_read) {
++            // The title's changes to what it reads (VirtualFileSystem::SetReadFilter).
++            auto* vfs = kernel_state()->file_system();
++            if (vfs && vfs->read_filter()) {
++              vfs->read_filter()(*file_->entry(), byte_offset,
++                                 std::span<uint8_t>(host_buffer, bytes_read));
++            }
++          }
+           if (XSUCCEEDED(result)) {
+             if (buffer_physical_heap) {
+               buffer_physical_heap->TriggerCallbacks(
 diff --git a/src/system/xmemory.cpp b/src/system/xmemory.cpp
 index ca7f4e86b31d7a591a326bd7f10c352820499139..80db5c9530a7e41c85ab878171f73bdb965d4470 100644
 --- a/src/system/xmemory.cpp

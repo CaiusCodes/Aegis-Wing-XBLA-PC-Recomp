@@ -12,7 +12,9 @@
 #include <cstdlib>
 #include <cstdint>
 #include <filesystem>
+#include <iterator>
 #include <memory>
+#include <random>
 #include <string>
 #include <thread>
 
@@ -44,6 +46,7 @@
 #include "aegis_wing_system_info.h"
 #include "aegis_wing_pc_patches.h"
 #include "aegis_wing_pc_settings.h"
+#include "aegis_wing_player_names.h"
 #include "aegis_wing_title_prompt.h"
 #include "aegis_wing_update_check.h"
 
@@ -749,11 +752,27 @@ class AegisWingApp : public rex::ReXApp {
   }
 
   // The player's name in LAN games and local high scores: net_player_name,
-  // which Setup fills with a random name, else the Windows user name. The
-  // game asks for it whenever it shows or sends it, so a change applies at
-  // once; saves stay with the local profile, whose folder name never changes.
+  // which Setup fills with a random name (EnsurePcPlayerName covers a config
+  // without one). The game asks for it whenever it shows or sends it, so a
+  // change applies at once; saves stay with the local profile, whose folder
+  // name never changes.
   static std::string GetPcPlayerName() {
     return rex::kernel::xam::netplay::ConfiguredPlayerName("User");
+  }
+
+  // At start, before the game reads the name: a random one from the list if
+  // the config has none (as Setup does), so other players never see "User"
+  // or anything taken from this PC.
+  static void EnsurePcPlayerName() {
+    if (!rex::cvar::GetFlagByName("net_player_name").empty()) {
+      return;
+    }
+    std::random_device seed;
+    const size_t index =
+        std::uniform_int_distribution<size_t>(0, std::size(kAegisWingPlayerNames) - 1)(seed);
+    SetPcPlayerName(std::string(kAegisWingPlayerNames[index]));
+    REXLOG_INFO("Player name: {} (random; change it in Help & Options, Settings)",
+                kAegisWingPlayerNames[index]);
   }
 
   static void SetPcPlayerName(const std::string& name) {
@@ -938,8 +957,10 @@ class AegisWingApp : public rex::ReXApp {
     REXLOG_INFO("Aegis Wing PC v{}", AEGISWING_VERSION);
     aegis_wing::LogSystemInfo();
     aegis_wing::StartGameStepLog(GetGuestMemory());
-    // Keyboard players see their X key where the co-op prompt shows the X button.
-    aegis_wing::InstallKeycapPrompt();
+    EnsurePcPlayerName();
+    // Keyboard players see their keys where the menus and the co-op prompt
+    // show controller buttons.
+    aegis_wing::InstallKeycapPrompts();
     if (rex::cvar::GetFlagByName("aw_effect_selftest") == "true") {
       StartEffectSelfTest();
     }
@@ -1006,6 +1027,16 @@ class AegisWingApp : public rex::ReXApp {
           rex::FlushLogging();
           continue;
         }
+        // Set:name=value sets a setting for this run only (not saved), e.g.
+        // Set:keybind_a=Z. Values cannot hold a comma (the step separator).
+        if (step.rfind("Set:", 0) == 0) {
+          const size_t equals = step.find('=');
+          if (equals != std::string::npos) {
+            rex::cvar::SetFlagByName(step.substr(4, equals - 4), step.substr(equals + 1));
+          }
+          REXLOG_INFO("[test-script] {}", step);
+          continue;
+        }
         if (step == "CheckUpdates") {
           aegis_wing::StartUpdateCheck();
           REXLOG_INFO("[test-script] CheckUpdates");
@@ -1036,6 +1067,27 @@ class AegisWingApp : public rex::ReXApp {
             });
           }
           REXLOG_INFO("[test-script] Display");
+          continue;
+        }
+        // The port's own screens read the real keyboard (ImGui), which the
+        // presses above do not reach: these open them directly.
+        if (step == "Settings") {
+          OpenPcSettings();
+          REXLOG_INFO("[test-script] Settings");
+          continue;
+        }
+        if (step == "KeysPage") {
+          if (auto* app = current_instance_) {
+            app->app_context().CallInUIThreadDeferred([app]() {
+              if (app->pc_settings_dialog_) app->pc_settings_dialog_->TestOpenKeysPage();
+            });
+          }
+          REXLOG_INFO("[test-script] KeysPage");
+          continue;
+        }
+        if (step == "HighScores") {
+          OpenHighScores();
+          REXLOG_INFO("[test-script] HighScores");
           continue;
         }
         if (key == VirtualKey::kNone) continue;

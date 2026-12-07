@@ -56,6 +56,7 @@ The installation is portable, with imported game files, saves and settings store
 ### Controls & Quality of Life
 
 - Full **keyboard and mouse** support with rebindable keys
+- On-screen prompts show your **keys** instead of controller buttons when no controller is connected
 - **Xbox controller** support
 - Native PC settings menus
 - Optional Stage Select unlock (normally earned by finishing the game on Insane)
@@ -88,6 +89,8 @@ The installation is portable, with imported game files, saves and settings store
 | Mouse | Point at and click menu items |
 
 Keys can be customised under **Help & Options → Settings → Keyboard Controls**.
+
+Without a controller connected, the menus and the co-op prompt show your keys. The game picks its prompts at start, so restart it after plugging a controller in or out or changing keys.
 
 Xbox controllers use the original console controls.
 

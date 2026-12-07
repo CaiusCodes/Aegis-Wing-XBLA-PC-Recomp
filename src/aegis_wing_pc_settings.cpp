@@ -5,6 +5,7 @@
 #include <cctype>
 #include <cmath>
 #include <cstring>
+#include <initializer_list>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -301,6 +302,42 @@ void DrawCenteredText(ImDrawList* draw_list, ImFont* font, float size,
   } else {
     draw_list->AddText(font, size, position, color, text.data(),
                        text.data() + text.size());
+  }
+}
+
+// The bottom row of a page: each hint is a button (a circle, or the bound
+// key's keycap for keyboard players) and its caption. The row is measured and
+// centred, so wide keycaps ("Space", "Shift") never crowd the next hint.
+struct ButtonHint {
+  aegis_wing::PadButton button;
+  ImU32 color;
+  const char* letter;
+  std::string_view caption;
+};
+
+void DrawButtonHints(ImDrawList* draw_list, ImFont* bold_font, ImFont* regular_font,
+                     const Layout& layout, float scale, std::initializer_list<ButtonHint> hints) {
+  constexpr float kCaptionSize = 23.0f;  // layout units
+  constexpr float kCaptionOffset = 38.0f;  // button's left edge to its caption
+  constexpr float kGap = 40.0f;            // caption to the next button
+  auto caption_width = [&](std::string_view caption) {
+    return regular_font->CalcTextSizeA(kCaptionSize, FLT_MAX, 0.0f, caption.data(),
+                                       caption.data() + caption.size()).x;
+  };
+  float total = 0.0f;
+  for (const ButtonHint& hint : hints) {
+    if (total > 0.0f) total += kGap;
+    total += kCaptionOffset + aegis_wing::ButtonHintExtra(bold_font, hint.button) +
+             caption_width(hint.caption);
+  }
+  float x = 640.0f - total * 0.5f;
+  for (const ButtonHint& hint : hints) {
+    const float extra = aegis_wing::DrawButtonHint(draw_list, bold_font, layout.Point(x + 15.0f, 682.0f),
+                                                   scale, hint.button, hint.color, hint.letter);
+    DrawTextShadow(draw_list, regular_font, kCaptionSize * scale,
+                   layout.Point(x + kCaptionOffset + extra, 668.0f), IM_COL32(240, 242, 245, 255),
+                   hint.caption, 1.5f * scale);
+    x += kCaptionOffset + extra + caption_width(hint.caption) + kGap;
   }
 }
 
@@ -901,19 +938,9 @@ void AegisWingPcSettingsDialog::DrawKeysPage(ImGuiIO& io, ImDrawList* draw_list,
     DrawCenteredText(draw_list, regular_font, 23.0f * scale, layout.Point(640.0f, 682.0f),
                      IM_COL32(240, 242, 245, 255), "Esc  Cancel", 1.5f * scale);
   } else {
-    const float a_x = 517.0f, b_x = 697.0f;
-    draw_list->AddCircleFilled(layout.Point(a_x, 682.0f), 15.0f * scale,
-                               IM_COL32(75, 177, 48, 255));
-    DrawCenteredText(draw_list, bold_font, 20.0f * scale, layout.Point(a_x, 682.0f),
-                     IM_COL32_WHITE, "A");
-    DrawTextShadow(draw_list, regular_font, 23.0f * scale, layout.Point(a_x + 23.0f, 668.0f),
-                   IM_COL32(240, 242, 245, 255), "Change Key", 1.5f * scale);
-    draw_list->AddCircleFilled(layout.Point(b_x, 682.0f), 15.0f * scale,
-                               IM_COL32(200, 46, 46, 255));
-    DrawCenteredText(draw_list, bold_font, 20.0f * scale, layout.Point(b_x, 682.0f),
-                     IM_COL32_WHITE, "B");
-    DrawTextShadow(draw_list, regular_font, 23.0f * scale, layout.Point(b_x + 23.0f, 668.0f),
-                   IM_COL32(240, 242, 245, 255), "Back", 1.5f * scale);
+    DrawButtonHints(draw_list, bold_font, regular_font, layout, scale,
+                    {{aegis_wing::PadButton::kA, IM_COL32(75, 177, 48, 255), "A", "Change Key"},
+                     {aegis_wing::PadButton::kB, IM_COL32(200, 46, 46, 255), "B", "Back"}});
   }
 }
 
@@ -1462,39 +1489,19 @@ void AegisWingPcSettingsDialog::OnDraw(ImGuiIO& io) {
                      "Enter  Save        Esc  Cancel", 1.5f * scale);
   } else if (display_page_) {
     // Everything on the Display page applies at once: just Back.
-    const float b_x = 600.0f;
-    draw_list->AddCircleFilled(layout.Point(b_x, 682.0f), 15.0f * scale,
-                               IM_COL32(200, 46, 46, 255));
-    DrawCenteredText(draw_list, bold_font, 20.0f * scale,
-                     layout.Point(b_x, 682.0f), IM_COL32_WHITE, "B");
-    DrawTextShadow(draw_list, regular_font, 23.0f * scale,
-                   layout.Point(b_x + 23.0f, 668.0f),
-                   IM_COL32(240, 242, 245, 255), "Back", 1.5f * scale);
+    DrawButtonHints(draw_list, bold_font, regular_font, layout, scale,
+                    {{aegis_wing::PadButton::kB, IM_COL32(200, 46, 46, 255), "B", "Back"}});
   } else {
     // A Confirm (Next Name on Player Name, Open on a page row) and B Back.
-    const bool on_name_row = selected_row_ == kRowPlayerName;
-    const float a_x = on_name_row ? 497.0f : 527.0f;
-    const float b_x = on_name_row ? 717.0f : 687.0f;
-    draw_list->AddCircleFilled(layout.Point(a_x, 682.0f), 15.0f * scale,
-                               IM_COL32(75, 177, 48, 255));
-    DrawCenteredText(draw_list, bold_font, 20.0f * scale,
-                     layout.Point(a_x, 682.0f), IM_COL32_WHITE, "A");
-    DrawTextShadow(draw_list, regular_font, 23.0f * scale,
-                   layout.Point(a_x + 23.0f, 668.0f),
-                   IM_COL32(240, 242, 245, 255),
-                   on_name_row                  ? "Next Name"
-                   : OpensPage(selected_row_) ? "Open"
-                   : selected_row_ == kRowUpdates
-                       ? (update_state == aegis_wing::UpdateState::kAvailable ? "Download" : "Check")
-                       : "Confirm",
-                   1.5f * scale);
-    draw_list->AddCircleFilled(layout.Point(b_x, 682.0f), 15.0f * scale,
-                               IM_COL32(200, 46, 46, 255));
-    DrawCenteredText(draw_list, bold_font, 20.0f * scale,
-                     layout.Point(b_x, 682.0f), IM_COL32_WHITE, "B");
-    DrawTextShadow(draw_list, regular_font, 23.0f * scale,
-                   layout.Point(b_x + 23.0f, 668.0f),
-                   IM_COL32(240, 242, 245, 255), "Back", 1.5f * scale);
+    const char* const a_caption =
+        selected_row_ == kRowPlayerName ? "Next Name"
+        : OpensPage(selected_row_)      ? "Open"
+        : selected_row_ == kRowUpdates
+            ? (update_state == aegis_wing::UpdateState::kAvailable ? "Download" : "Check")
+            : "Confirm";
+    DrawButtonHints(draw_list, bold_font, regular_font, layout, scale,
+                    {{aegis_wing::PadButton::kA, IM_COL32(75, 177, 48, 255), "A", a_caption},
+                     {aegis_wing::PadButton::kB, IM_COL32(200, 46, 46, 255), "B", "Back"}});
   }
 
   ImGui::End();

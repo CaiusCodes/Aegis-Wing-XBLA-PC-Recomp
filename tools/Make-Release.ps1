@@ -239,6 +239,12 @@ foreach ($item in $staged) {
     }
 }
 $stagedFiles = @($staged | Where-Object { -not $_.PSIsContainer })
+# Who built it must not show either: this PC's user and computer names and
+# the git e-mail address, anywhere, in any case (4+ characters, so a short
+# name cannot match by chance).
+$personal = @($env:USERNAME, $env:COMPUTERNAME, (Split-Path -Leaf $env:USERPROFILE),
+    (& git -C $projectRoot config user.email 2>$null)) |
+    Where-Object { $_ -and $_.Trim().Length -ge 4 } | ForEach-Object { $_.Trim() } | Sort-Object -Unique
 foreach ($file in $stagedFiles) {
     # No Xbox 360 package (the project folder keeps the developer's own copy).
     if ($file.Length -ge 0x10000) {
@@ -255,11 +261,18 @@ foreach ($file in $stagedFiles) {
         }
     }
     # No file may carry a personal folder path (and with it a Windows user
-    # name), in either 8-bit or UTF-16 text.
+    # name), in either 8-bit or UTF-16 text (UTF-16 at both byte alignments).
     $content = [IO.File]::ReadAllBytes($file.FullName)
-    foreach ($text in @([Text.Encoding]::ASCII.GetString($content), [Text.Encoding]::Unicode.GetString($content))) {
+    $texts = @([Text.Encoding]::ASCII.GetString($content), [Text.Encoding]::Unicode.GetString($content))
+    if ($content.Length -gt 1) { $texts += [Text.Encoding]::Unicode.GetString($content, 1, $content.Length - 1) }
+    foreach ($text in $texts) {
         $leak = [regex]::Match($text, '[A-Za-z]:[\\/]Users[\\/][^\\/\x00]{1,64}[\\/]')
         if ($leak.Success) { throw "A personal folder path ($($leak.Value)) is embedded in $($file.FullName)." }
+        foreach ($name in $personal) {
+            if ($text.IndexOf($name, [StringComparison]::OrdinalIgnoreCase) -ge 0) {
+                throw "The builder's user name, computer name or e-mail address is embedded in $($file.FullName)."
+            }
+        }
     }
 }
 

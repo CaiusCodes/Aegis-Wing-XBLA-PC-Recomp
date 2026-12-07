@@ -64,16 +64,16 @@ as well:
   Mouse             Point at menu items; left click is A, right click is B
 
 Without a controller connected, the title screen says "Press Any Key": any
-key or mouse click continues, and the co-op prompt over the ships shows your
-X key instead of the controller's X button (the game picks the icon when it
-starts, so restart it after plugging a controller in or out).
+key or mouse click continues, and the button prompts in the menus and the
+co-op prompt over the ships show your keys instead of the controller's
+buttons. The game picks its prompts when it starts, so restart it after
+plugging a controller in or out, or after changing keys. The Settings and
+High Scores screens switch at once.
 
 To change the keys, open Help & Options, Settings, Keyboard Controls. Pick
 an action, press Enter (or click it), then press the new key or mouse
 button; Esc cancels. Each key does one thing: a key you move is taken off
-the action it was on. Reset to Defaults puts every key back. The menus
-still show controller buttons: Space is A, Shift is B, Enter and Esc are
-Start, unless you change them.
+the action it was on. Reset to Defaults puts every key back.
 
 PLAYER NAME AND LAN GAMES
 -------------------------

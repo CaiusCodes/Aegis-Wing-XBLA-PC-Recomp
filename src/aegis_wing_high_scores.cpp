@@ -397,13 +397,11 @@ void AegisWingHighScoresDialog::OnDraw(ImGuiIO& io) {
     }
   }
 
-  draw_list->AddCircleFilled(layout.Point(548.0f, 615.0f),
-                             15.0f * scale,
-                             IM_COL32(211, 49, 42, 255));
-  DrawCenteredText(draw_list, bold_font, 20.0f * scale,
-                   layout.Point(548.0f, 615.0f), IM_COL32_WHITE, "B");
+  const float back_extra =
+      aegis_wing::DrawButtonHint(draw_list, bold_font, layout.Point(548.0f, 615.0f), scale,
+                                 aegis_wing::PadButton::kB, IM_COL32(211, 49, 42, 255), "B");
   DrawTextShadow(draw_list, regular_font, 23.0f * scale,
-                 layout.Point(572.0f, 601.0f),
+                 layout.Point(572.0f + back_extra, 601.0f),
                  IM_COL32(240, 242, 245, 255), "Back", 1.5f * scale);
 
   ImGui::End();

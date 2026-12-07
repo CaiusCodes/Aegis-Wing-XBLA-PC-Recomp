@@ -26,6 +26,10 @@ class AegisWingPcSettingsDialog final : public rex::ui::ImGuiDialog {
   void TestOpenDisplayPage() {
     if (visible_ && !closing_ && !keys_page_) OpenDisplayPage();
   }
+  // Testing (aw_test_script "KeysPage"): the Keyboard page, from the main page.
+  void TestOpenKeysPage() {
+    if (visible_ && !closing_ && !keys_page_ && !display_page_) OpenKeysPage();
+  }
   // Testing (aw_test_script "UpdatesRow"): highlights Check for Updates.
   void TestSelectUpdatesRow();
   // Testing (aw_test_script "VSyncRow"): highlights VSync on the Display page.
