@@ -176,6 +176,24 @@ REXCVAR_DEFINE_BOOL(aw_sleep_in_waits, true, "AegisWing",
                     "CPU core");
 
 namespace {
+#ifdef _WIN32
+int64_t TicksPerSecond() {
+  static const int64_t freq = [] {
+    LARGE_INTEGER f;
+    QueryPerformanceFrequency(&f);
+    return f.QuadPart;
+  }();
+  return freq;
+}
+
+int64_t Ticks() {
+  LARGE_INTEGER now;
+  QueryPerformanceCounter(&now);
+  return now.QuadPart;
+}
+
+void YieldThread() { SwitchToThread(); }
+
 void SleepHalfMillisecond() {
   struct Timer {
     HANDLE handle = CreateWaitableTimerExW(nullptr, nullptr,
@@ -194,26 +212,34 @@ void SleepHalfMillisecond() {
     SwitchToThread();
   }
 }
+#else
+// Linux: nanosleep is already fine-grained (no timer resolution to raise).
+int64_t TicksPerSecond() { return 1'000'000'000; }
+
+int64_t Ticks() {
+  return std::chrono::duration_cast<std::chrono::nanoseconds>(
+             std::chrono::steady_clock::now().time_since_epoch())
+      .count();
+}
+
+void YieldThread() { std::this_thread::yield(); }
+
+void SleepHalfMillisecond() { std::this_thread::sleep_for(std::chrono::microseconds(500)); }
+#endif
 }  // namespace
 
 void AegisWing_GpuWaitBackoff() {
   if (!REXCVAR_GET(aw_sleep_in_waits)) return;
   thread_local int64_t wait_start = 0;
   thread_local int64_t last_poll = 0;
-  static const int64_t freq = [] {
-    LARGE_INTEGER f;
-    QueryPerformanceFrequency(&f);
-    return f.QuadPart;
-  }();
-  LARGE_INTEGER now;
-  QueryPerformanceCounter(&now);
+  const int64_t freq = TicksPerSecond();
+  int64_t now = Ticks();
   // Polls within one wait come microseconds apart; a gap over 2 ms means a new wait.
-  if (now.QuadPart - last_poll > freq / 500) wait_start = now.QuadPart;
-  if (now.QuadPart - wait_start < freq / 2000) {
-    SwitchToThread();
+  if (now - last_poll > freq / 500) wait_start = now;
+  if (now - wait_start < freq / 2000) {
+    YieldThread();
   } else {
     SleepHalfMillisecond();
   }
-  QueryPerformanceCounter(&now);
-  last_poll = now.QuadPart;
+  last_poll = Ticks();
 }

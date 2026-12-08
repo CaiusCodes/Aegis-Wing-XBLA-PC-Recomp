@@ -17,6 +17,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstring>
+#include <cwctype>
 #include <map>
 #include <stdexcept>
 
@@ -47,8 +48,13 @@ std::wstring FromUtf16Be(const uint8_t* data, size_t chars) {
 
 // PowerShell's -eq on strings ignores case, and the script compared names and
 // captions that way; the port does too so both accept the same archives.
+// (towlower, as Lower below, so it also builds on Linux for the setup tool.)
 bool EqualNoCase(const std::wstring& a, const std::wstring& b) {
-  return a.size() == b.size() && _wcsicmp(a.c_str(), b.c_str()) == 0;
+  if (a.size() != b.size()) return false;
+  for (size_t i = 0; i < a.size(); ++i) {
+    if (towlower(a[i]) != towlower(b[i])) return false;
+  }
+  return true;
 }
 
 std::wstring Lower(std::wstring text) {
@@ -495,7 +501,8 @@ MenuPatch PatchMenuArchive(std::vector<uint8_t>& archive, int* count, std::wstri
     *count = ApplyAll(work);
   } catch (const std::exception& e) {
     if (LooksPatched(archive)) return MenuPatch::AlreadyPatched;
-    *why = Widen(e.what());
+    const std::string what = e.what();  // the messages above: plain ASCII
+    *why = std::wstring(what.begin(), what.end());
     return MenuPatch::Unexpected;
   }
   archive.swap(work);

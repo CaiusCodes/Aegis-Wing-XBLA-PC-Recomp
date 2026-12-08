@@ -11,7 +11,12 @@
 // Everything is found relative to this exe, so the folder can be moved.
 #pragma once
 
+// The Linux setup tool (packaging/linux/aegis_wing_setup.cpp) reuses the
+// package reader and the menu patcher, so this header also builds without
+// Windows; everything else here is the Windows launcher's.
+#ifdef _WIN32
 #include <windows.h>
+#endif
 
 #include <atomic>
 #include <cstdint>
@@ -19,6 +24,8 @@
 #include <functional>
 #include <string>
 #include <vector>
+
+#include "game_build.h"
 
 namespace fs = std::filesystem;
 
@@ -43,7 +50,7 @@ struct Paths {
 Paths MakePaths();
 
 extern const wchar_t* const kVersion;  // VERSION, set by the build
-extern const char* const kMarkerName;  // assets\<marker> is written last by a good import
+// kMarkerName (assets\<marker>, written last by a good import): game_build.h.
 
 // ------------------------------------------------------------------ log --
 void LogTo(const fs::path& logs_dir);
@@ -170,7 +177,9 @@ struct SetupOptions {
   bool forced = false;       // --setup on a complete install
   std::wstring reason;       // why setup opened (a missing file), for the log
 };
+#ifdef _WIN32
 int RunSetupWindow(HINSTANCE instance, const Paths& p, const SetupOptions& options);
+#endif
 
 // ---------------------------------------------------------------- utils --
 std::wstring FormatMB(uint64_t bytes);

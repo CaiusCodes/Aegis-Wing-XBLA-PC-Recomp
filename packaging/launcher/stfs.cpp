@@ -23,9 +23,17 @@
 // The game itself (resources\runtime) is a separate program and is not.
 #include "stfs.h"
 
+#ifdef _WIN32
 #include <windows.h>
+#else
+#include <fcntl.h>
+#include <sys/mman.h>
+#include <sys/stat.h>
+#include <unistd.h>
+#endif
 
 #include <algorithm>
+#include <cstring>
 #include <cwctype>
 
 namespace stfs {
@@ -71,12 +79,18 @@ bool SafeName(const std::string& name) {
 Package::~Package() { Close(); }
 
 void Package::Close() {
+#ifdef _WIN32
   if (data_) UnmapViewOfFile(data_);
   if (mapping_) CloseHandle(mapping_);
   if (file_ && file_ != INVALID_HANDLE_VALUE) CloseHandle(file_);
-  data_ = nullptr;
   mapping_ = nullptr;
   file_ = nullptr;
+#else
+  if (data_) munmap(const_cast<uint8_t*>(data_), static_cast<size_t>(size_));
+  if (fd_ >= 0) close(fd_);
+  fd_ = -1;
+#endif
+  data_ = nullptr;
   size_ = 0;
   entries_.clear();
 }
@@ -95,8 +109,9 @@ bool Package::NextBlock(uint32_t block, uint32_t* next) const {
   return true;
 }
 
-bool Package::Open(const std::wstring& path, std::wstring* error) {
+bool Package::Open(const std::filesystem::path& path, std::wstring* error) {
   Close();
+#ifdef _WIN32
   // Read access with read sharing only: the package is never modified.
   file_ = CreateFileW(path.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING,
                       FILE_ATTRIBUTE_NORMAL | FILE_FLAG_SEQUENTIAL_SCAN, nullptr);
@@ -114,6 +129,26 @@ bool Package::Open(const std::wstring& path, std::wstring* error) {
   size_ = static_cast<uint64_t>(size.QuadPart);
   mapping_ = CreateFileMappingW(file_, nullptr, PAGE_READONLY, 0, 0, nullptr);
   if (mapping_) data_ = static_cast<const uint8_t*>(MapViewOfFile(mapping_, FILE_MAP_READ, 0, 0, 0));
+#else
+  // Read only: the package is never modified.
+  fd_ = open(path.c_str(), O_RDONLY | O_CLOEXEC);
+  if (fd_ < 0) {
+    *error = L"The package could not be opened. Check that you can read it.";
+    return false;
+  }
+  struct stat info = {};
+  if (fstat(fd_, &info) != 0 || !S_ISREG(info.st_mode) || info.st_size < 0xC000) {
+    *error = L"This file is too small to be an Xbox 360 package.";
+    Close();
+    return false;
+  }
+  size_ = static_cast<uint64_t>(info.st_size);
+  void* view = mmap(nullptr, static_cast<size_t>(size_), PROT_READ, MAP_PRIVATE, fd_, 0);
+  if (view != MAP_FAILED) {
+    data_ = static_cast<const uint8_t*>(view);
+    madvise(view, static_cast<size_t>(size_), MADV_SEQUENTIAL);
+  }
+#endif
   if (!data_) {
     *error = L"The package could not be read (not enough memory to map it).";
     Close();
@@ -189,8 +224,16 @@ bool Package::Open(const std::wstring& path, std::wstring* error) {
 }
 
 const Entry* Package::Find(const std::wstring& path) const {
+  // Entry paths are printable ASCII (SafeName), so towlower is the whole story.
+  auto same = [](const std::wstring& a, const std::wstring& b) {
+    if (a.size() != b.size()) return false;
+    for (size_t i = 0; i < a.size(); ++i) {
+      if (towlower(a[i]) != towlower(b[i])) return false;
+    }
+    return true;
+  };
   for (const Entry& entry : entries_) {
-    if (!entry.directory && _wcsicmp(entry.path.c_str(), path.c_str()) == 0) return &entry;
+    if (!entry.directory && same(entry.path, path)) return &entry;
   }
   return nullptr;
 }

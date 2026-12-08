@@ -26,6 +26,8 @@ crash_backtrace.txt
 # --- Private development notes (contain local paths) ----------------------
 CLAUDE_HANDOVER.md
 CLAUDE.md
+# The test Deck's address and SSH key (tools/test/deck/README.md).
+tools/test/deck/deck.env
 
 # --- IDE, tooling and OS files ---------------------------------------------
 .vs/

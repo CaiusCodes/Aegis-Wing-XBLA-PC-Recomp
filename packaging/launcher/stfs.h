@@ -6,6 +6,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <filesystem>
 #include <functional>
 #include <string>
 #include <vector>
@@ -14,7 +15,7 @@ namespace stfs {
 
 struct Entry {
   std::string name;
-  std::wstring path;  // relative path inside the package, backslash separated
+  std::wstring path;  // relative path inside the package, backslash separated (also on Linux)
   bool directory = false;
   bool consecutive = false;
   uint32_t blocks = 0;
@@ -33,11 +34,11 @@ class Package {
 
   // Maps the file and reads its file table. On failure returns false and sets
   // *error to a sentence for the player.
-  bool Open(const std::wstring& path, std::wstring* error);
+  bool Open(const std::filesystem::path& path, std::wstring* error);
   void Close();
 
   const std::vector<Entry>& entries() const { return entries_; }
-  const Entry* Find(const std::wstring& path) const;  // case-insensitive
+  const Entry* Find(const std::wstring& path) const;  // backslash separated, case-insensitive
   uint64_t total_file_bytes() const;
 
   // Streams a file's data to sink in pieces of at most 4 KB. Stops (and
@@ -49,8 +50,12 @@ class Package {
   uint64_t BlockToAddress(uint32_t block) const;
   bool NextBlock(uint32_t block, uint32_t* next) const;
 
+#ifdef _WIN32
   void* file_ = nullptr;
   void* mapping_ = nullptr;
+#else
+  int fd_ = -1;  // Linux (the setup tool): open() and mmap()
+#endif
   const uint8_t* data_ = nullptr;
   uint64_t size_ = 0;
   int shift_ = 0;

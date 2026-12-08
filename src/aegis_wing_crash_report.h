@@ -4,8 +4,10 @@ struct PPCContext;
 
 namespace aegis_wing {
 
-// Installs a last-chance Windows exception handler that writes diagnostics
-// beside the executable. This is intentionally a no-op on other platforms.
+// Installs a last-chance handler that writes crash_backtrace.txt beside the
+// executable: an unhandled-exception filter on Windows, fault signal handlers
+// on Linux (installed before main there, ahead of the SDK's own; calling this
+// again changes nothing).
 void InstallCrashReporter();
 
 // Associates the current host thread with its live guest register context so

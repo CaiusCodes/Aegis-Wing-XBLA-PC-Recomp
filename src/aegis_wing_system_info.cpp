@@ -1,5 +1,6 @@
 #include "aegis_wing_system_info.h"
 
+#ifdef _WIN32
 #ifndef WIN32_LEAN_AND_MEAN
 #define WIN32_LEAN_AND_MEAN
 #endif
@@ -10,21 +11,34 @@
 #include <d3d12.h>
 #include <dxgi1_4.h>
 #include <intrin.h>
+#else
+#include <sys/sysinfo.h>
+#include <sys/utsname.h>
+
+#include <cstdlib>
+#include <fstream>
+
+#include <SDL3/SDL.h>
+#endif
 
 #include <chrono>
 #include <cstring>
 #include <thread>
 #include <string>
+#include <string_view>
 #include <vector>
 
 #include <fmt/format.h>
 #include <rex/chrono/clock.h>
 #include <rex/cvar.h>
 #include <rex/memory.h>
+#include <rex/memory/utils.h>
 #include <rex/logging.h>
 
 namespace aegis_wing {
 namespace {
+
+#ifdef _WIN32
 
 std::string Utf8(const wchar_t* text) {
   char out[256] = {};
@@ -32,7 +46,7 @@ std::string Utf8(const wchar_t* text) {
   return out;
 }
 
-std::string WindowsText() {
+std::string OsText() {
   using RtlGetVersionFn = LONG(WINAPI*)(OSVERSIONINFOW*);
   HMODULE ntdll = ::GetModuleHandleW(L"ntdll.dll");
   auto get_version =
@@ -46,8 +60,17 @@ std::string WindowsText() {
                RRF_RT_REG_DWORD, nullptr, &ubr, &size);
   // Windows 11 still reports itself as 10.0; its builds start at 22000.
   const bool eleven = v.dwMajorVersion == 10 && v.dwBuildNumber >= 22000;
-  return fmt::format("{} {}.{}.{}.{}", eleven ? "Windows 11" : "Windows", v.dwMajorVersion,
-                     v.dwMinorVersion, v.dwBuildNumber, ubr);
+  std::string text = fmt::format("{} {}.{}.{}.{}", eleven ? "Windows 11" : "Windows",
+                                 v.dwMajorVersion, v.dwMinorVersion, v.dwBuildNumber, ubr);
+  // Wine and Proton (Steam Deck, Linux) export this from their ntdll.
+  using WineVersionFn = const char*(__cdecl*)();
+  if (auto wine_version = ntdll ? reinterpret_cast<WineVersionFn>(
+                                      ::GetProcAddress(ntdll, "wine_get_version"))
+                                : nullptr) {
+    const char* version = wine_version();
+    text += fmt::format(", running under Wine / Proton {}", version ? version : "");
+  }
+  return text;
 }
 
 std::string CpuText() {
@@ -195,13 +218,89 @@ std::vector<std::string> DisplayLines() {
   return out;
 }
 
+std::vector<std::string> SessionLines() { return {}; }
+
+#else  // Linux
+
+// The value of `key` in a "key: value" or KEY="value" file, or empty.
+std::string ReadKeyValue(const char* path, std::string_view key, char separator) {
+  std::ifstream file(path);
+  for (std::string line; std::getline(file, line);) {
+    if (line.rfind(key, 0) != 0) continue;
+    size_t at = key.size();
+    while (at < line.size() && (line[at] == ' ' || line[at] == '\t')) ++at;
+    if (at >= line.size() || line[at] != separator) continue;
+    std::string value = line.substr(at + 1);
+    value.erase(0, value.find_first_not_of(" \t\""));
+    while (!value.empty() && (value.back() == '"' || value.back() == ' ')) value.pop_back();
+    return value;
+  }
+  return {};
+}
+
+// "SteamOS (kernel 6.5.0-valve22-1-neptune-65)": the distribution's name and
+// the kernel release, nothing about the machine or its user.
+std::string OsText() {
+  std::string name = ReadKeyValue("/etc/os-release", "PRETTY_NAME", '=');
+  utsname uts{};
+  const std::string kernel = uname(&uts) == 0 ? uts.release : "unknown";
+  return fmt::format("{} (Linux {})", name.empty() ? "Linux" : name, kernel);
+}
+
+std::string CpuText() {
+  std::string name = ReadKeyValue("/proc/cpuinfo", "model name", ':');
+  struct sysinfo info{};
+  const double memory_gb =
+      sysinfo(&info) == 0 ? double(info.totalram) * info.mem_unit / (1024.0 * 1024 * 1024) : 0.0;
+  return fmt::format("{}, {} threads, {:.0f} GB memory", name.empty() ? "unknown" : name,
+                     std::thread::hardware_concurrency(), memory_gb);
+}
+
+// Vulkan names the device it picked in its own lines.
+std::string GpuText() { return "see the Vulkan lines"; }
+
+std::vector<std::string> DisplayLines() {
+  std::vector<std::string> out;
+  int count = 0;
+  SDL_DisplayID* displays = SDL_GetDisplays(&count);
+  if (!displays) return out;
+  const SDL_DisplayID primary = SDL_GetPrimaryDisplay();
+  for (int i = 0; i < count; ++i) {
+    const SDL_DisplayMode* mode = SDL_GetCurrentDisplayMode(displays[i]);
+    const char* name = SDL_GetDisplayName(displays[i]);
+    out.push_back(fmt::format("display {}: {} x {} at {:.3f} Hz{}", name ? name : "?",
+                              mode ? mode->w : 0, mode ? mode->h : 0,
+                              mode ? double(mode->refresh_rate) : 0.0,
+                              displays[i] == primary ? ", primary" : ""));
+  }
+  SDL_free(displays);
+  return out;
+}
+
+// Desktop or Game Mode (gamescope), Wayland or X11: what the Steam Deck and
+// desktop problems depend on.
+std::vector<std::string> SessionLines() {
+  auto env = [](const char* name) {
+    const char* value = std::getenv(name);
+    return std::string(value && *value ? value : "-");
+  };
+  const char* driver = SDL_GetCurrentVideoDriver();
+  return {fmt::format("session: {} / {}{}, SDL video driver {}", env("XDG_SESSION_TYPE"),
+                      env("XDG_CURRENT_DESKTOP"),
+                      std::getenv("GAMESCOPE_WAYLAND_DISPLAY") ? " (gamescope)" : "",
+                      driver ? driver : "none")};
+}
+
+#endif
+
 }  // namespace
 
 void LogSystemInfo() {
-  REXLOG_INFO("[system] {}", WindowsText());
+  REXLOG_INFO("[system] {}", OsText());
   REXLOG_INFO("[system] CPU: {}", CpuText());
   REXLOG_INFO("[system] GPU: {}", GpuText());
   for (const auto& line : DisplayLines()) REXLOG_INFO("[system] {}", line);
+  for (const auto& line : SessionLines()) REXLOG_INFO("[system] {}", line);
   auto flag = [](const char* name) { return rex::cvar::GetFlagByName(name); };
   const char* vsync_mode = flag("vsync") == "true"                 ? "on"
                            : flag("fixed_guest_vblank") == "true" ? "g-sync/freesync"
@@ -226,21 +325,19 @@ namespace aegis_wing {
 void StartGameStepLog(rex::memory::Memory* memory) {
   if (!memory) return;
   std::thread([memory]() {
+    using Clock = std::chrono::steady_clock;
     constexpr uint32_t kFrameCounter = 0x924B967C;
-    LARGE_INTEGER freq;
-    QueryPerformanceFrequency(&freq);
     bool was_on = false;
-    LARGE_INTEGER start{};
+    Clock::time_point start{};
     uint64_t guest_start = 0;
     uint32_t frames_start = 0;
     for (;;) {
       std::this_thread::sleep_for(std::chrono::seconds(1));
       const bool on = rex::cvar::GetFlagByName("vblank_timing_log") == "true";
-      LARGE_INTEGER now;
-      QueryPerformanceCounter(&now);
+      const Clock::time_point now = Clock::now();
       const uint64_t guest_now = rex::chrono::Clock::QueryGuestTickCount();
-      const uint32_t frames_now =
-          _byteswap_ulong(*memory->TranslateVirtual<const uint32_t*>(kFrameCounter));
+      const uint32_t frames_now = rex::memory::load_and_swap<uint32_t>(
+          memory->TranslateVirtual<const uint32_t*>(kFrameCounter));
       if (!on) {
         was_on = false;
         continue;
@@ -252,7 +349,7 @@ void StartGameStepLog(rex::memory::Memory* memory) {
         frames_start = frames_now;
         continue;
       }
-      const double seconds = double(now.QuadPart - start.QuadPart) / double(freq.QuadPart);
+      const double seconds = std::chrono::duration<double>(now - start).count();
       if (seconds < 10.0) continue;
       const double guest_seconds =
           double(guest_now - guest_start) / double(rex::chrono::Clock::guest_tick_frequency());

@@ -1282,6 +1282,18 @@ index d5493a7fdad1ab1cf49758b7d919f2fa29efa7c2..573db00ecb22cd2455b160e1cfda97ba
  
  }  // namespace rex::system
 \ No newline at end of file
+diff --git a/include/rex/ui/flags.h b/include/rex/ui/flags.h
+index de2befc7440fcdee895cbf37dceb6b413564abfd..fa2ef60581b70f8648a5f5bd0aa09c03e5842aa3 100644
+--- a/include/rex/ui/flags.h
++++ b/include/rex/ui/flags.h
+@@ -30,6 +30,7 @@ REXCVAR_DECLARE(int32_t, window_width);
+ REXCVAR_DECLARE(int32_t, window_height);
+ REXCVAR_DECLARE(bool, fullscreen);
+ REXCVAR_DECLARE(int32_t, monitor);
++REXCVAR_DECLARE(std::string, video_driver);
+ 
+ // Display (guest video mode; defined in src/ui/window.cpp)
+ REXCVAR_DECLARE(int32_t, video_mode_width);
 diff --git a/include/rex/ui/imgui_dialog.h b/include/rex/ui/imgui_dialog.h
 index a7ab6b30552b85b1ec41aecb48c0b70b05e427f6..0e2a21db1b628cb5fd1bbe3bb74d6028f6e0c23b 100644
 --- a/include/rex/ui/imgui_dialog.h
@@ -1467,6 +1479,66 @@ index afb4a30b2619b9823c394171047b74db7031b124..2d2f0fa8b782e63ce08e584671be9b30
  };
  
  }  // namespace ui
+diff --git a/include/rex/ui/surface.h b/include/rex/ui/surface.h
+index 34e1d656e72ee98daae942be7f2437e5b81c43a9..567b649e4d5cb9761c4a03170c22c82faaa60d99 100644
+--- a/include/rex/ui/surface.h
++++ b/include/rex/ui/surface.h
+@@ -29,7 +29,8 @@ class Surface {
+     // window.
+     // Android.
+     kTypeIndex_AndroidNativeWindow,
+-    // GNU/Linux.
++    // GNU/Linux. Wayland first: xcb is only reachable through XWayland there.
++    kTypeIndex_WaylandSurface,
+     kTypeIndex_XcbWindow,
+     // Windows.
+     kTypeIndex_Win32Hwnd,
+@@ -37,6 +38,7 @@ class Surface {
+   using TypeFlags = uint32_t;
+   enum : TypeFlags {
+     kTypeFlag_AndroidNativeWindow = TypeFlags(1) << kTypeIndex_AndroidNativeWindow,
++    kTypeFlag_WaylandSurface = TypeFlags(1) << kTypeIndex_WaylandSurface,
+     kTypeFlag_XcbWindow = TypeFlags(1) << kTypeIndex_XcbWindow,
+     kTypeFlag_Win32Hwnd = TypeFlags(1) << kTypeIndex_Win32Hwnd,
+   };
+diff --git a/include/rex/ui/surface_gnulinux.h b/include/rex/ui/surface_gnulinux.h
+index 668993c1f40d1299f4d6d516d429951f6b960bda..4379d60658398dd7f984e8eb65e0c096acfdc22c 100644
+--- a/include/rex/ui/surface_gnulinux.h
++++ b/include/rex/ui/surface_gnulinux.h
+@@ -14,6 +14,10 @@
+ 
+ #include <xcb/xcb.h>
+ 
++struct SDL_Window;
++struct wl_display;
++struct wl_surface;
++
+ namespace rex {
+ namespace ui {
+ 
+@@ -33,5 +37,22 @@ class XcbWindowSurface final : public Surface {
+   xcb_window_t window_;
+ };
+ 
++class WaylandSurface final : public Surface {
++ public:
++  explicit WaylandSurface(::wl_display* display, ::wl_surface* surface, SDL_Window* sdl_window)
++      : display_(display), surface_(surface), sdl_window_(sdl_window) {}
++  TypeIndex GetType() const override { return kTypeIndex_WaylandSurface; }
++  ::wl_display* display() const { return display_; }
++  ::wl_surface* surface() const { return surface_; }
++
++ protected:
++  bool GetSizeImpl(uint32_t& width_out, uint32_t& height_out) const override;
++
++ private:
++  ::wl_display* display_;
++  ::wl_surface* surface_;
++  SDL_Window* sdl_window_;
++};
++
+ }  // namespace ui
+ }  // namespace rex
 diff --git a/include/rex/ui/ui_event.h b/include/rex/ui/ui_event.h
 index 99dea21f89bfd8a57bb41b773780ef4791b658ba..91c7e7781dab88f2166e911be4529b79ee4a05d8 100644
 --- a/include/rex/ui/ui_event.h
@@ -1509,6 +1581,56 @@ index 99dea21f89bfd8a57bb41b773780ef4791b658ba..91c7e7781dab88f2166e911be4529b79
  };
  
  class TouchEvent : public UIEvent {
+diff --git a/include/rex/ui/vulkan/api.h b/include/rex/ui/vulkan/api.h
+index 278e95503487e7ddc9af7b711f2008a5dd27357e..4d0dd495f62e7a9ce40c839b6d868a30541d00b5 100644
+--- a/include/rex/ui/vulkan/api.h
++++ b/include/rex/ui/vulkan/api.h
+@@ -36,6 +36,12 @@
+ #ifndef VK_USE_PLATFORM_XCB_KHR
+ #define VK_USE_PLATFORM_XCB_KHR
+ #endif
++// From the platform, never the build system: it gates members of
++// VulkanInstance::Functions, so every includer has to agree, plugins included.
++#ifndef VK_USE_PLATFORM_WAYLAND_KHR
++#define VK_USE_PLATFORM_WAYLAND_KHR
++#endif
++#include <wayland-client.h>
+ #endif
+ 
+ #if REX_PLATFORM_WIN32
+diff --git a/include/rex/ui/vulkan/functions/instance_khr_wayland_surface.inc b/include/rex/ui/vulkan/functions/instance_khr_wayland_surface.inc
+new file mode 100644
+index 0000000000000000000000000000000000000000..c1715f5a150c0b08de5c5b34c4f3f81d94be679b
+--- /dev/null
++++ b/include/rex/ui/vulkan/functions/instance_khr_wayland_surface.inc
+@@ -0,0 +1,2 @@
++// VK_KHR_wayland_surface functions used in ReXGlue.
++XE_UI_VULKAN_FUNCTION(vkCreateWaylandSurfaceKHR)
+diff --git a/include/rex/ui/vulkan/instance.h b/include/rex/ui/vulkan/instance.h
+index e67262943e1a4f9949ffe8a373fb90eed393e9cb..51db210a4fe5a7df1dd46fff78054538ba4dd288 100644
+--- a/include/rex/ui/vulkan/instance.h
++++ b/include/rex/ui/vulkan/instance.h
+@@ -58,6 +58,10 @@ class VulkanInstance {
+     // VK_KHR_xcb_surface (#6)
+ #ifdef VK_USE_PLATFORM_XCB_KHR
+ #include <rex/ui/vulkan/functions/instance_khr_xcb_surface.inc>
++#endif
++    // VK_KHR_wayland_surface (#7)
++#ifdef VK_USE_PLATFORM_WAYLAND_KHR
++#include <rex/ui/vulkan/functions/instance_khr_wayland_surface.inc>
+ #endif
+     // VK_KHR_android_surface (#9)
+ #ifdef VK_USE_PLATFORM_ANDROID_KHR
+@@ -86,6 +90,9 @@ class VulkanInstance {
+ #ifdef VK_USE_PLATFORM_XCB_KHR
+     bool ext_KHR_xcb_surface = false;  // #6
+ #endif
++#ifdef VK_USE_PLATFORM_WAYLAND_KHR
++    bool ext_KHR_wayland_surface = false;  // #7
++#endif
+ #ifdef VK_USE_PLATFORM_ANDROID_KHR
+     bool ext_KHR_android_surface = false;  // #9
+ #endif
 diff --git a/include/rex/ui/window.h b/include/rex/ui/window.h
 index 00634dafcff525845a97bc4ed13eb7558263bc52..6f60f2612facf5ff0ea494349e1e18c18b0a0eeb 100644
 --- a/include/rex/ui/window.h
@@ -1680,8 +1802,35 @@ index a9e42f088ed0bbb567410b8b920177db5b7758f2..d946be03240cd33586ae823a128ddae2
        } else {
          result += entry.name + " = " + entry.getter() + "\n";
        }
+diff --git a/src/core/exception_handler_posix.cpp b/src/core/exception_handler_posix.cpp
+index 8aced51f2b77c087f7a9b1f05faad0a91a7850ad..f241e50aac9522a83f9b3fa30a0d4d82887c27cc 100644
+--- a/src/core/exception_handler_posix.cpp
++++ b/src/core/exception_handler_posix.cpp
+@@ -205,6 +205,22 @@ static void ExceptionHandlerCallback(int signal_number, siginfo_t* signal_info,
+       return;
+     }
+   }
++
++  // Nobody handled it: a real crash. Pass it to whatever handled the signal before these
++  // handlers were installed (a title's crash report), then restore the default action so the
++  // faulting instruction, run again on return, ends the process. (Returning without either
++  // retried the fault for ever: the game hung at 100% of a core instead of exiting.)
++  const struct sigaction& previous =
++      signal_number == SIGILL ? original_sigill_handler_ : original_sigsegv_handler_;
++  if ((previous.sa_flags & SA_SIGINFO) && previous.sa_sigaction) {
++    previous.sa_sigaction(signal_number, signal_info, signal_context);
++  } else if (previous.sa_handler != SIG_DFL && previous.sa_handler != SIG_IGN && previous.sa_handler) {
++    previous.sa_handler(signal_number);
++  }
++  struct sigaction default_action;
++  std::memset(&default_action, 0, sizeof(default_action));
++  default_action.sa_handler = SIG_DFL;
++  sigaction(signal_number, &default_action, nullptr);
+ }
+ 
+ void ExceptionHandler::Install(Handler fn, void* data) {
 diff --git a/src/core/logging.cpp b/src/core/logging.cpp
-index 1645848c3e14dbfe99db458bc5c8b4d46d041b1b..8643216da0aecca0cd140254407f336ddba49e3a 100644
+index 1645848c3e14dbfe99db458bc5c8b4d46d041b1b..895f5b98933eab889d00af4ada21cfc9bd2f8ca5 100644
 --- a/src/core/logging.cpp
 +++ b/src/core/logging.cpp
 @@ -12,6 +12,7 @@
@@ -1692,7 +1841,7 @@ index 1645848c3e14dbfe99db458bc5c8b4d46d041b1b..8643216da0aecca0cd140254407f336d
  #include <filesystem>
  #include <mutex>
  #include <unordered_map>
-@@ -33,6 +34,75 @@
+@@ -33,6 +34,84 @@
  #include <spdlog/sinks/stdout_sinks.h>
  #endif
  
@@ -1700,12 +1849,20 @@ index 1645848c3e14dbfe99db458bc5c8b4d46d041b1b..8643216da0aecca0cd140254407f336d
 +
 +// Writes to the log file with the user's profile folder ("C:\Users\<name>")
 +// replaced by %USERPROFILE%: players attach these logs to public bug
-+// reports, and the folder name is usually their Windows user name.
++// reports, and the folder name is usually their Windows user name. On Linux
++// the home folder ("/home/<name>") is written as "~".
 +class ProfileRedactingSink final : public spdlog::sinks::sink {
 + public:
 +  explicit ProfileRedactingSink(std::shared_ptr<spdlog::sinks::sink> inner)
 +      : inner_(std::move(inner)) {
-+    if (const char* profile = std::getenv("USERPROFILE")) {
++#if REX_PLATFORM_WIN32
++    const char* profile = std::getenv("USERPROFILE");
++    replacement_ = "%USERPROFILE%";
++#else
++    const char* profile = std::getenv("HOME");
++    replacement_ = "~";
++#endif
++    if (profile) {
 +      profile_ = profile;
 +      while (!profile_.empty() && (profile_.back() == '\\' || profile_.back() == '/'))
 +        profile_.pop_back();
@@ -1725,7 +1882,7 @@ index 1645848c3e14dbfe99db458bc5c8b4d46d041b1b..8643216da0aecca0cd140254407f336d
 +    for (size_t at = FindProfile(payload, 0); at != std::string_view::npos;
 +         at = FindProfile(payload, at + profile_.size())) {
 +      redacted.append(payload.substr(copied, at - copied));
-+      redacted += "%USERPROFILE%";
++      redacted += replacement_;
 +      copied = at + profile_.size();
 +    }
 +    if (copied == 0) {
@@ -1761,6 +1918,7 @@ index 1645848c3e14dbfe99db458bc5c8b4d46d041b1b..8643216da0aecca0cd140254407f336d
 +
 +  std::shared_ptr<spdlog::sinks::sink> inner_;
 +  std::string profile_;
++  std::string replacement_;
 +};
 +
 +}  // namespace
@@ -1768,7 +1926,7 @@ index 1645848c3e14dbfe99db458bc5c8b4d46d041b1b..8643216da0aecca0cd140254407f336d
  REXCVAR_DEFINE_STRING(log_level, "info", "Log",
                        "Global log level: trace, debug, info, warn, error, critical, off")
      .allowed({"trace", "debug", "info", "warn", "error", "critical", "off"});
-@@ -231,7 +301,9 @@ void InitLogging(const LogConfig& config) {
+@@ -231,7 +310,9 @@ void InitLogging(const LogConfig& config) {
          static_cast<size_t>(REXCVAR_GET(log_max_files)), false);
      sink->set_level(spdlog::level::trace);
      sink->set_pattern(config.file_pattern);
@@ -1779,6 +1937,81 @@ index 1645848c3e14dbfe99db458bc5c8b4d46d041b1b..8643216da0aecca0cd140254407f336d
    }
  
    g_extra_sinks = config.extra_sinks;
+diff --git a/src/core/memory_posix.cpp b/src/core/memory_posix.cpp
+index fce701ee25bb10e32c76de267d1e7b09617270a0..b01424f443b960d29a94f21b3c89fe034b9edfb9 100644
+--- a/src/core/memory_posix.cpp
++++ b/src/core/memory_posix.cpp
+@@ -377,6 +377,11 @@ FileMappingHandle CreateFileMappingHandle(const std::filesystem::path& path, siz
+     shm_unlink(full_path.c_str());
+     return kFileMappingHandleInvalid;
+   }
++  // Views are mapped from the descriptor, never by name: drop the name now, so
++  // the memory goes back to the system however the process ends (a crash or a
++  // force quit left every run's guest memory in /dev/shm until a reboot; on a
++  // Steam Deck a few of those filled it and the next start died with SIGBUS).
++  shm_unlink(full_path.c_str());
+   return static_cast<FileMappingHandle>(ret);
+ #endif
+ }
+diff --git a/src/core/socket_posix.cpp b/src/core/socket_posix.cpp
+index b4b885a30c5447e9e2ae69c615b10680c8410a33..c77a9759546551438533574c26031040f67327d1 100644
+--- a/src/core/socket_posix.cpp
++++ b/src/core/socket_posix.cpp
+@@ -6,6 +6,8 @@ static_assert(REX_PLATFORM_LINUX || REX_PLATFORM_MAC, "This file is POSIX-only")
+ #include <sys/ioctl.h>
+ #include <unistd.h>
+ 
++#include <cstring>
++
+ namespace rex::net {
+ 
+ int socket_close(SocketHandle handle) {
+@@ -13,6 +15,25 @@ int socket_close(SocketHandle handle) {
+ }
+ 
+ int socket_ioctl(SocketHandle handle, uint32_t cmd, uint8_t* arg) {
++  // The guest's commands are Winsock's (FIONBIO 0x8004667E, FIONREAD 0x4004667F) with a 32-bit
++  // argument; this system's numbers differ (Linux: 0x5421, 0x541B). Passed on as they were, a
++  // non-blocking request failed and the socket stayed blocking: a title's polling recvfrom then
++  // waited for ever (Perfect Dark's main thread at its first network check).
++  constexpr uint32_t kWinsockFionbio = 0x8004667E;
++  constexpr uint32_t kWinsockFionread = 0x4004667F;
++  if (cmd == kWinsockFionbio) {
++    int on = arg && (arg[0] | arg[1] | arg[2] | arg[3]) ? 1 : 0;
++    return ioctl(static_cast<int>(handle), FIONBIO, &on);
++  }
++  if (cmd == kWinsockFionread) {
++    int pending = 0;
++    const int result = ioctl(static_cast<int>(handle), FIONREAD, &pending);
++    if (result == 0 && arg) {
++      const uint32_t value = uint32_t(pending);  // (host order, as Windows' ioctlsocket writes it)
++      std::memcpy(arg, &value, sizeof(value));
++    }
++    return result;
++  }
+   return ioctl(static_cast<int>(handle), cmd, arg);
+ }
+ 
+diff --git a/src/core/threading_posix.cpp b/src/core/threading_posix.cpp
+index 09b0cd99ef3f73f0e601fad870ff914845ceb1d1..92810def4ac0fc250052fbd3579745981a5b0131 100644
+--- a/src/core/threading_posix.cpp
++++ b/src/core/threading_posix.cpp
+@@ -360,9 +360,12 @@ class PosixConditionBase {
+       if (timeout == std::chrono::milliseconds::max()) {
+         std::this_thread::sleep_for(std::chrono::milliseconds(1));
+       } else {
+-        auto remaining = std::chrono::duration_cast<std::chrono::milliseconds>(end_time - now);
+-        auto sleep_time = std::min(remaining, std::chrono::milliseconds(1));
+-        std::this_thread::sleep_for(sleep_time);
++        // Not truncated to whole milliseconds: under 1 ms left became a zero
++        // sleep, so every 1 ms alertable slice (ComputeAlertableWaitTimeout)
++        // spun the whole time (GoldenEye's Audio Worker used ~80% of a core).
++        const std::chrono::steady_clock::duration remaining = end_time - now;
++        std::this_thread::sleep_for(
++            std::min<std::chrono::steady_clock::duration>(remaining, std::chrono::milliseconds(1)));
+       }
+     }
+   }
 diff --git a/src/core/timer_queue.cpp b/src/core/timer_queue.cpp
 index 5cfea05887c17228a1d47af93b9a2a20a933fbe9..084d8f59ada29d856e32552522fad9833f045b36 100644
 --- a/src/core/timer_queue.cpp
@@ -4612,7 +4845,7 @@ index cff5b1ae521fc590750caf48453f35cac15da9d1..38a33eb34c68ea0b25c9449cd19fcb52
 +
  }  // namespace rex::input::mnk
 diff --git a/src/input/sdl/sdl_input_driver.cpp b/src/input/sdl/sdl_input_driver.cpp
-index bdef585734f175c871f9ebdbac2f708896703472..8df6241be5340175172f969b7010f7d0ce6e32a8 100644
+index bdef585734f175c871f9ebdbac2f708896703472..acf1d7fc40ad01d7ea53407504616c1177de225a 100644
 --- a/src/input/sdl/sdl_input_driver.cpp
 +++ b/src/input/sdl/sdl_input_driver.cpp
 @@ -10,11 +10,13 @@
@@ -4629,7 +4862,24 @@ index bdef585734f175c871f9ebdbac2f708896703472..8df6241be5340175172f969b7010f7d0
  #include <rex/input/flags.h>
  #include <rex/input/sdl/sdl_input_driver.h>
  #include <rex/logging.h>
-@@ -82,6 +84,11 @@ void SDLInputDriver::OnWindowAvailable(rex::ui::Window* window) {
+@@ -35,7 +37,15 @@ SDLInputDriver::SDLInputDriver(rex::ui::Window* window, size_t window_z_order)
+       controllers_mutex_(),
+       keystroke_states_() {}
+ 
+-SDLInputDriver::~SDLInputDriver() {}
++SDLInputDriver::~SDLInputDriver() {
++  // Also here, not only in OnClosing: a game that ends without the window's
++  // closing event (Exit Game) would destroy a joinable std::thread, which is
++  // std::terminate.
++  if (joystick_thread_.joinable()) {
++    joystick_thread_run_ = false;
++    joystick_thread_.join();
++  }
++}
+ 
+ X_STATUS SDLInputDriver::Setup() {
+   if (!TestSDLVersion()) {
+@@ -82,6 +92,11 @@ void SDLInputDriver::OnWindowAvailable(rex::ui::Window* window) {
            },
            this);
  
@@ -4641,7 +4891,7 @@ index bdef585734f175c871f9ebdbac2f708896703472..8df6241be5340175172f969b7010f7d0
        // Initialize game controller subsystem
        if (!SDL_InitSubSystem(SDL_INIT_GAMEPAD)) {
          REXLOG_ERROR("SDL: Failed to init gamecontroller subsystem: {}", SDL_GetError());
-@@ -89,6 +96,19 @@ void SDLInputDriver::OnWindowAvailable(rex::ui::Window* window) {
+@@ -89,6 +104,19 @@ void SDLInputDriver::OnWindowAvailable(rex::ui::Window* window) {
        }
        SDL_Gamepad_initialized_ = true;
  
@@ -4661,7 +4911,7 @@ index bdef585734f175c871f9ebdbac2f708896703472..8df6241be5340175172f969b7010f7d0
        // Load custom controller mappings if available
        if (!REXCVAR_GET(hid_mappings_file).empty()) {
          std::filesystem::path mappings_path(REXCVAR_GET(hid_mappings_file));
-@@ -118,6 +138,10 @@ void SDLInputDriver::OnClosing(rex::ui::UIEvent&) {
+@@ -118,6 +146,10 @@ void SDLInputDriver::OnClosing(rex::ui::UIEvent&) {
        attached_window_->app_context().CallInUIThreadSynchronous(
            [this]() { attached_window_->app_context().ExecutePendingFunctionsFromUIThread(); });
      }
@@ -4672,7 +4922,7 @@ index bdef585734f175c871f9ebdbac2f708896703472..8df6241be5340175172f969b7010f7d0
      for (size_t i = 0; i < controllers_.size(); i++) {
        if (controllers_.at(i).sdl) {
          SDL_CloseGamepad(controllers_.at(i).sdl);
-@@ -156,15 +180,28 @@ X_RESULT SDLInputDriver::GetCapabilities(uint32_t user_index, uint32_t flags,
+@@ -156,15 +188,28 @@ X_RESULT SDLInputDriver::GetCapabilities(uint32_t user_index, uint32_t flags,
      return X_ERROR_DEVICE_NOT_CONNECTED;
    }
  
@@ -4705,7 +4955,7 @@ index bdef585734f175c871f9ebdbac2f708896703472..8df6241be5340175172f969b7010f7d0
  X_RESULT SDLInputDriver::GetState(uint32_t user_index, X_INPUT_STATE* out_state) {
    assert(sdl_events_initialized_ && SDL_Gamepad_initialized_);
    if (user_index >= HID_SDL_USER_COUNT) {
-@@ -217,12 +254,24 @@ X_RESULT SDLInputDriver::SetState(uint32_t user_index, X_INPUT_VIBRATION* vibrat
+@@ -217,12 +262,24 @@ X_RESULT SDLInputDriver::SetState(uint32_t user_index, X_INPUT_VIBRATION* vibrat
    }
  
  #if SDL_VERSION_ATLEAST(2, 0, 9)
@@ -4736,7 +4986,7 @@ index bdef585734f175c871f9ebdbac2f708896703472..8df6241be5340175172f969b7010f7d0
  #else
    return X_ERROR_SUCCESS;
  #endif
-@@ -433,6 +482,14 @@ void SDLInputDriver::ProcessEventLocked(const SDL_Event& event) {
+@@ -433,6 +490,14 @@ void SDLInputDriver::ProcessEventLocked(const SDL_Event& event) {
    }
  }
  
@@ -4751,7 +5001,7 @@ index bdef585734f175c871f9ebdbac2f708896703472..8df6241be5340175172f969b7010f7d0
  void SDLInputDriver::OnControllerDeviceAddedLocked(const SDL_Event& event) {
    // Open the controller.
    const auto controller = SDL_OpenGamepad(event.cdevice.which);
-@@ -473,9 +530,11 @@ void SDLInputDriver::OnControllerDeviceAddedLocked(const SDL_Event& event) {
+@@ -473,9 +538,11 @@ void SDLInputDriver::OnControllerDeviceAddedLocked(const SDL_Event& event) {
    if (user_id >= 0) {
      auto& state = controllers_.at(user_id);
      state = {controller, {}};
@@ -4763,7 +5013,7 @@ index bdef585734f175c871f9ebdbac2f708896703472..8df6241be5340175172f969b7010f7d0
  
      REXLOG_INFO("SDL OnControllerDeviceAdded: Added at index {}.", user_id);
    } else {
-@@ -492,6 +551,7 @@ void SDLInputDriver::OnControllerDeviceRemovedLocked(const SDL_Event& event) {
+@@ -492,6 +559,7 @@ void SDLInputDriver::OnControllerDeviceRemovedLocked(const SDL_Event& event) {
      SDL_CloseGamepad(controllers_.at(*idx).sdl);
      controllers_.at(*idx) = {};
      keystroke_states_.at(*idx) = {};
@@ -4771,7 +5021,7 @@ index bdef585734f175c871f9ebdbac2f708896703472..8df6241be5340175172f969b7010f7d0
      REXLOG_INFO("SDL OnControllerDeviceRemoved: Removed at player index {}.", *idx);
    } else {
      // Can happen in case all slots where full previously.
-@@ -592,16 +652,10 @@ void SDLInputDriver::OnControllerDeviceButtonChangedLocked(const SDL_Event& even
+@@ -592,16 +660,10 @@ void SDLInputDriver::OnControllerDeviceButtonChangedLocked(const SDL_Event& even
  
  std::optional<size_t> SDLInputDriver::GetControllerIndexFromInstanceID(SDL_JoystickID instance_id) {
    // Loop through our controllers and try to match the given ID.
@@ -4791,7 +5041,7 @@ index bdef585734f175c871f9ebdbac2f708896703472..8df6241be5340175172f969b7010f7d0
        return i;
      }
    }
-@@ -674,6 +728,7 @@ void SDLInputDriver::QueueControllerUpdate() {
+@@ -674,6 +736,7 @@ void SDLInputDriver::QueueControllerUpdate() {
    sdl_pumpevents_queued_.compare_exchange_strong(is_queued, true);
    if (!is_queued) {
      attached_window_->app_context().CallInUIThread([this]() {
@@ -6454,10 +6704,10 @@ index 0f6aa34ca1131cc0c8f36708a49c269d21d8d49f..e8d9a787a2967863fa1dfd4d636e5659
  REX_EXPORT_STUB(__imp__NetDll_XmlDownloadGetReceivedDataSize);
 diff --git a/src/kernel/xam/xam_netplay.cpp b/src/kernel/xam/xam_netplay.cpp
 new file mode 100644
-index 0000000000000000000000000000000000000000..c12d06fd73e4a6fe3e76127c7c6da82329e73651
+index 0000000000000000000000000000000000000000..eeafee638cf994c84cc74bddaaf8e015e5db864c
 --- /dev/null
 +++ b/src/kernel/xam/xam_netplay.cpp
-@@ -0,0 +1,2000 @@
+@@ -0,0 +1,2089 @@
 +/**
 + * ReXGlue runtime - Xbox LIVE Private Match over the local network.
 + * See rex/kernel/xam/netplay.h.
@@ -6498,6 +6748,8 @@ index 0000000000000000000000000000000000000000..c12d06fd73e4a6fe3e76127c7c6da823
 +#pragma comment(lib, "advapi32.lib")  // RegGetValueA (MachineSecret)
 +#else
 +#include <arpa/inet.h>
++#include <ifaddrs.h>
++#include <net/if.h>
 +#include <netdb.h>
 +#include <netinet/in.h>
 +#include <sys/select.h>
@@ -6549,7 +6801,11 @@ index 0000000000000000000000000000000000000000..c12d06fd73e4a6fe3e76127c7c6da823
 +constexpr uint16_t kDiscoveryPort = 3076;
 +constexpr uint32_t kQueryMagic = 0x50444D51;   // "PDMQ"
 +constexpr uint32_t kAnswerMagic = 0x50444D41;  // "PDMA"
-+constexpr uint32_t kProtocolVersion = 1;
++// 2: the game's ports below 1024 moved up by 20000 on every platform (xsocket.cpp
++// HostPort), so Linux can play; version 1 copies can't reach them. A search also
++// sends a version 1 query, so an older copy's match can be named in a notice.
++constexpr uint32_t kProtocolVersion = 2;
++constexpr uint32_t kOldProtocolVersion = 1;
 +// Answer: magic, version, XSESSION_INFO, host XUID, host name.
 +constexpr size_t kAnswerSize = 8 + kSessionInfoSize + 8 + 16;
 +// Answer extension for the server browser (older copies stop reading at
@@ -6708,9 +6964,59 @@ index 0000000000000000000000000000000000000000..c12d06fd73e4a6fe3e76127c7c6da823
 +      }
 +    }
 +  }
++#else
++  // Each interface that is up and can broadcast (Wi-Fi and Ethernet both, on a docked Deck).
++  ifaddrs* list = nullptr;
++  if (getifaddrs(&list) != 0) {
++    return result;
++  }
++  for (ifaddrs* i = list; i; i = i->ifa_next) {
++    if (!i->ifa_addr || i->ifa_addr->sa_family != AF_INET || !i->ifa_broadaddr ||
++        !(i->ifa_flags & IFF_UP) || !(i->ifa_flags & IFF_BROADCAST) || (i->ifa_flags & IFF_LOOPBACK)) {
++      continue;
++    }
++    const uint32_t h = ntohl(reinterpret_cast<sockaddr_in*>(i->ifa_addr)->sin_addr.s_addr);
++    const uint32_t broadcast = reinterpret_cast<sockaddr_in*>(i->ifa_broadaddr)->sin_addr.s_addr;
++    if ((h >> 24) == 127 || (h >> 16) == 0xA9FE || broadcast == 0 || broadcast == htonl(INADDR_BROADCAST)) {
++      continue;
++    }
++    if (std::find(result.begin(), result.end(), broadcast) == result.end()) {
++      result.push_back(broadcast);
++    }
++  }
++  freeifaddrs(list);
 +#endif
 +  return result;
 +}
++
++#if !REX_PLATFORM_WIN32
++// This machine's IPv4 addresses from its network interfaces (up, not loopback or link-local),
++// network byte order. Looking up the host name instead finds 127.0.1.1 on distributions that put
++// it in /etc/hosts (Debian, Ubuntu, Mint), which other players can't reach.
++std::vector<uint32_t> InterfaceAddresses() {
++  std::vector<uint32_t> result;
++  ifaddrs* list = nullptr;
++  if (getifaddrs(&list) != 0) {
++    return result;
++  }
++  for (ifaddrs* i = list; i; i = i->ifa_next) {
++    if (!i->ifa_addr || i->ifa_addr->sa_family != AF_INET || !(i->ifa_flags & IFF_UP) ||
++        (i->ifa_flags & IFF_LOOPBACK)) {
++      continue;
++    }
++    const uint32_t ina = reinterpret_cast<sockaddr_in*>(i->ifa_addr)->sin_addr.s_addr;
++    const uint32_t h = ntohl(ina);
++    if ((h >> 24) == 127 || (h >> 16) == 0xA9FE) {
++      continue;
++    }
++    if (std::find(result.begin(), result.end(), ina) == result.end()) {
++      result.push_back(ina);
++    }
++  }
++  freeifaddrs(list);
++  return result;
++}
++#endif
 +
 +void PostNotice(std::string text);
 +
@@ -6947,7 +7253,7 @@ index 0000000000000000000000000000000000000000..c12d06fd73e4a6fe3e76127c7c6da823
 +    // and start over, rather than leaving two of them on one socket.
 +    r.stop = true;
 +    std::this_thread::sleep_for(std::chrono::milliseconds(60));
-+    closesocket(r.socket);
++    CloseSocket(r.socket);
 +    r.socket = kNoSocket;
 +    r.stop = false;
 +  }
@@ -7072,6 +7378,16 @@ index 0000000000000000000000000000000000000000..c12d06fd73e4a6fe3e76127c7c6da823
 +    } else if (ParseIPv4(REXCVAR_GET(net_address), &configured)) {
 +      id.addresses.push_back(configured);
 +    } else {
++#if !REX_PLATFORM_WIN32
++      for (const uint32_t ina : InterfaceAddresses()) {
++        // Radmin VPN (26.0.0.0/8) first, as below.
++        if ((ntohl(ina) >> 24) == 26) {
++          id.addresses.insert(id.addresses.begin(), ina);
++        } else {
++          id.addresses.push_back(ina);
++        }
++      }
++#endif
 +      char host[256] = {};
 +      addrinfo hints = {};
 +      hints.ai_family = AF_INET;
@@ -7589,6 +7905,10 @@ index 0000000000000000000000000000000000000000..c12d06fd73e4a6fe3e76127c7c6da823
 +  PutBE32(query, kQueryMagic);
 +  PutBE32(query + 4, kProtocolVersion);
 +  FillLocalXnAddr(query + 8);
++  uint8_t old_query[kQueryIdSize];
++  std::memcpy(old_query, query, sizeof(old_query));
++  PutBE32(old_query + 4, kOldProtocolVersion);
++  std::string old_host;  // an older version's match that answered (it can't be joined)
 +  std::vector<Candidate> found;
 +  // Asking hosts directly ends once each has answered.
 +  auto everyone_answered = [&] { return direct && found.size() >= targets.size(); };
@@ -7601,6 +7921,7 @@ index 0000000000000000000000000000000000000000..c12d06fd73e4a6fe3e76127c7c6da823
 +    }
 +    for (uint32_t ina : targets) {
 +      send_to(ina, query, sizeof(query));
++      if (!relay) send_to(ina, old_query, sizeof(old_query));
 +    }
 +    const auto sent_at = std::chrono::steady_clock::now();
 +    const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(400);
@@ -7608,6 +7929,18 @@ index 0000000000000000000000000000000000000000..c12d06fd73e4a6fe3e76127c7c6da823
 +      uint8_t answer[kAnswerExtSize + 16];
 +      uint32_t from_ina = 0;
 +      const int received = receive(100, answer, sizeof(answer), &from_ina);
++      if (received >= int(kAnswerSize) && GetBE32(answer) == kAnswerMagic &&
++          GetBE32(answer + 4) == kOldProtocolVersion) {
++        if (old_host.empty()) {
++          char name[17] = {};
++          std::memcpy(name, answer + 16 + kSessionInfoSize, 16);
++          old_host = name[0] ? std::string(name) : FormatIPv4(from_ina);
++          REXKRNL_INFO("[netplay] {}'s match at {} is an older version of the game (protocol {}): it "
++                       "can't be joined",
++                       old_host, FormatIPv4(from_ina), kOldProtocolVersion);
++        }
++        continue;
++      }
 +      if (received < int(kAnswerSize) || GetBE32(answer) != kAnswerMagic ||
 +          GetBE32(answer + 4) != kProtocolVersion) {
 +        continue;
@@ -7660,15 +7993,21 @@ index 0000000000000000000000000000000000000000..c12d06fd73e4a6fe3e76127c7c6da823
 +  std::lock_guard<std::mutex> lock(session_mutex);
 +  if (browse) {
 +    REXKRNL_INFO("[netplay] server browser: {} match(es) on {}", found.size(), where);
++    // An older copy's match isn't listed (it can't be joined): say why it's missing.
++    if (!old_host.empty()) {
++      PostNotice(old_host + "'s game is an older version - both players need the latest version");
++    }
 +    browse_results = std::move(found);
 +    return !browse_results.empty();
 +  }
 +  if (found.empty()) {
 +    seeking = false;
 +    REXKRNL_INFO("[netplay] no Private Match answered on {}", where);
-+    std::string text = direct  ? "No game answered at " + where
-+                       : relay ? std::string("No online match found")
-+                               : std::string("No game found on your network");
++    std::string text = !old_host.empty()
++                           ? old_host + "'s game is an older version - both players need the latest version"
++                       : direct ? "No game answered at " + where
++                       : relay  ? std::string("No online match found")
++                                : std::string("No game found on your network");
 +    if (hosting) {
 +      text += " - friends can join your match instead";
 +    }
@@ -9204,7 +9543,7 @@ index 4179e8b279d0f17f00e5b289a4daf383d3e82401..303cae65a4894e274f8d46ba4ff36e78
              if (buffer_physical_heap) {
                buffer_physical_heap->TriggerCallbacks(
 diff --git a/src/system/xmemory.cpp b/src/system/xmemory.cpp
-index ca7f4e86b31d7a591a326bd7f10c352820499139..80db5c9530a7e41c85ab878171f73bdb965d4470 100644
+index ca7f4e86b31d7a591a326bd7f10c352820499139..78e3182f5cf54d31ad384afc4e3222aa529d6b56 100644
 --- a/src/system/xmemory.cpp
 +++ b/src/system/xmemory.cpp
 @@ -713,7 +713,11 @@ bool Memory::InitializeFunctionTable(uint32_t code_base, uint32_t code_size, uin
@@ -9231,8 +9570,63 @@ index ca7f4e86b31d7a591a326bd7f10c352820499139..80db5c9530a7e41c85ab878171f73bdb
  }
  
  bool Memory::SetFunction(uint32_t guest_address, PPCFunc* host_function) {
+@@ -1326,7 +1330,8 @@ bool BaseHeap::Release(uint32_t base_address, uint32_t* out_region_size) {
+   uint32_t base_page_number = (base_address - heap_base_) >> page_size_shift_;
+   auto base_page_entry = page_table_[base_page_number];
+   if (base_page_entry.base_address != base_page_number) {
+-    REXSYS_ERROR("BaseHeap::Release failed because address is not a region start");
++    REXSYS_ERROR("BaseHeap::Release failed because address {:08X} is not a region start (heap {:08X})",
++                 base_address, heap_base_);
+     return false;
+   }
+ 
+@@ -1735,10 +1740,28 @@ bool PhysicalHeap::Decommit(uint32_t address, uint32_t size) {
+ }
+ 
+ bool PhysicalHeap::Release(uint32_t base_address, uint32_t* out_region_size) {
++  // This view's pages are released before the physical ones. The other way
++  // round, another thread could be given the freed physical pages and pin them
++  // here (AllocFixed with reserve and commit does not refuse a range that is
++  // still reserved) before this release removed the old region: that removed
++  // the new owner's region instead, and its own free then failed with "not a
++  // region start" (Aegis Wing's loader threads, which free and allocate small
++  // buffers at the same time). While the parent heap still holds the physical
++  // pages, no allocation can get them, so the two heaps stay in step.
++  uint32_t region_size = 0;
++  bool have_region_size, released_here;
++  {
++    std::lock_guard<std::recursive_mutex> heap_lock(heap_mutex_);
++    have_region_size = QuerySize(base_address, &region_size);
++    released_here = BaseHeap::Release(base_address, out_region_size);
++  }
++
+   auto global_lock = global_critical_region_.Acquire();
+ 
++  // The physical pages are freed even if this view had no region there, as
++  // before (a free through another view of the same memory).
+   uint32_t parent_base_address = GetPhysicalAddress(base_address);
+-  if (!parent_heap_->Release(parent_base_address, out_region_size)) {
++  if (!parent_heap_->Release(parent_base_address, released_here ? nullptr : out_region_size)) {
+     REXSYS_ERROR("PhysicalHeap::Release failed due to parent heap failure");
+     return false;
+   }
+@@ -1751,12 +1774,11 @@ bool PhysicalHeap::Release(uint32_t base_address, uint32_t* out_region_size) {
+   // state of the allocator as of February 24th, 2020). If memory is invalidated
+   // in Alloc instead, Alloc won't be aware of callbacks enabled in other heaps,
+   // thus callback handlers will keep considering this range valid forever.
+-  uint32_t region_size;
+-  if (QuerySize(base_address, &region_size)) {
++  if (have_region_size) {
+     TriggerCallbacks(std::move(global_lock), base_address, region_size, true, true);
+   }
+ 
+-  return BaseHeap::Release(base_address, out_region_size);
++  return released_here;
+ }
+ 
+ bool PhysicalHeap::Protect(uint32_t address, uint32_t size, uint32_t protect,
 diff --git a/src/system/xsocket.cpp b/src/system/xsocket.cpp
-index 0b44e06aa6bbbdadb38192e76189545095864bd1..5b91baf808a9f4c55f58d65917daba18d7557aa5 100644
+index 0b44e06aa6bbbdadb38192e76189545095864bd1..14f56e0fba22cde0659eb09a887da5c383522c63 100644
 --- a/src/system/xsocket.cpp
 +++ b/src/system/xsocket.cpp
 @@ -9,6 +9,8 @@
@@ -9253,8 +9647,13 @@ index 0b44e06aa6bbbdadb38192e76189545095864bd1..5b91baf808a9f4c55f58d65917daba18
  
  // Standard socket types used by Xbox API emulation
  #if REX_PLATFORM_WIN32
-@@ -31,6 +35,406 @@
+@@ -28,9 +32,431 @@
+ #include <arpa/inet.h>
+ #include <netinet/in.h>
+ #include <netinet/ip.h>
++#include <sys/ioctl.h>
  #include <sys/socket.h>
++#include <unistd.h>
  #endif
  
 +#include <rex/kernel/xam/netplay.h>
@@ -9546,6 +9945,26 @@ index 0b44e06aa6bbbdadb38192e76189545095864bd1..5b91baf808a9f4c55f58d65917daba18
 +                    "Bind guest sockets that ask for any address to loopback only, so the "
 +                    "game never needs a firewall exception. Turn off for LAN play.");
 +
++// A title's ports below 1024 (Perfect Dark's System Link ports 1000 / 1001) are
++// privileged on Linux: an ordinary program can't bind them (EACCES with the
++// default net.ipv4.ip_unprivileged_port_start = 1024), so LAN and Direct Connect
++// play was impossible there. On every platform the native socket now uses the
++// title's port + kLowPortShift (1000 -> 21000), on both ends: binds and
++// destinations are moved up, received source ports moved back down, so the title
++// only ever sees its own numbers. Both machines must do it (the Private Match
++// protocol version went to 2 with it, xam_netplay.cpp). 20001-21023 is clear of
++// the systems' ephemeral ranges (Linux 32768+, Windows 49152+), the discovery port
++// 3076 and the relay's 30760. The relay's virtual LAN (internet play) binds
++// nothing and keeps the title's numbers.
++constexpr uint16_t kLowPortShift = 20000;
++static uint16_t HostPort(uint16_t title_port) {
++  return title_port != 0 && title_port < 1024 ? uint16_t(title_port + kLowPortShift) : title_port;
++}
++static uint16_t TitlePort(uint16_t host_port) {
++  return host_port > kLowPortShift && host_port < kLowPortShift + 1024 ? uint16_t(host_port - kLowPortShift)
++                                                                       : host_port;
++}
++
 +namespace {
 +
 +// Binds a socket the guest never bound to 127.0.0.1 on an ephemeral port.
@@ -9660,7 +10079,7 @@ index 0b44e06aa6bbbdadb38192e76189545095864bd1..5b91baf808a9f4c55f58d65917daba18
  namespace rex::system {
  
  XSocket::XSocket(KernelState* kernel_state) : XObject(kernel_state, kObjectType) {}
-@@ -61,6 +465,15 @@ X_STATUS XSocket::Initialize(AddressFamily af, Type type, Protocol proto) {
+@@ -61,6 +487,15 @@ X_STATUS XSocket::Initialize(AddressFamily af, Type type, Protocol proto) {
  }
  
  X_STATUS XSocket::Close() {
@@ -9676,7 +10095,7 @@ index 0b44e06aa6bbbdadb38192e76189545095864bd1..5b91baf808a9f4c55f58d65917daba18
    int ret = rex::net::socket_close(native_handle_);
    if (ret != 0) {
      return X_STATUS_UNSUCCESSFUL;
-@@ -91,6 +504,22 @@ X_STATUS XSocket::SetOption(uint32_t level, uint32_t optname, void* optval_ptr,
+@@ -91,6 +526,22 @@ X_STATUS XSocket::SetOption(uint32_t level, uint32_t optname, void* optval_ptr,
  }
  
  X_STATUS XSocket::IOControl(uint32_t cmd, uint8_t* arg_ptr) {
@@ -9699,19 +10118,29 @@ index 0b44e06aa6bbbdadb38192e76189545095864bd1..5b91baf808a9f4c55f58d65917daba18
    int ret = rex::net::socket_ioctl(native_handle_, cmd, arg_ptr);
    if (ret < 0) {
      // TODO: Get last error
-@@ -101,6 +530,11 @@ X_STATUS XSocket::IOControl(uint32_t cmd, uint8_t* arg_ptr) {
+@@ -101,7 +552,20 @@ X_STATUS XSocket::IOControl(uint32_t cmd, uint8_t* arg_ptr) {
  }
  
  X_STATUS XSocket::Connect(N_XSOCKADDR* name, int name_len) {
+-  int ret = connect(native_handle_, (sockaddr*)name, name_len);
 +  // An outgoing TCP connect never prompts; a "connected" UDP socket still
 +  // receives, so it is kept local like any other unbound datagram socket.
 +  if (type_ == SOCK_DGRAM) {
 +    KeepUnboundSocketLocal(native_handle_, af_, bound_, bound_port_, "connect");
 +  }
-   int ret = connect(native_handle_, (sockaddr*)name, name_len);
++  // An IPv4 destination below port 1024 is the other machine's moved port (HostPort).
++  N_XSOCKADDR_IN host_name = {};
++  sockaddr* connect_name = reinterpret_cast<sockaddr*>(name);
++  if (name && af_ == AF_INET && name_len >= int(sizeof(N_XSOCKADDR_IN))) {
++    host_name = *reinterpret_cast<N_XSOCKADDR_IN*>(name);
++    host_name.sin_port = HostPort(uint16_t(host_name.sin_port));
++    connect_name = reinterpret_cast<sockaddr*>(&host_name);
++  }
++  int ret = connect(native_handle_, connect_name, name_len);
    if (ret < 0) {
      return X_STATUS_UNSUCCESSFUL;
-@@ -109,9 +543,152 @@ X_STATUS XSocket::Connect(N_XSOCKADDR* name, int name_len) {
+   }
+@@ -109,9 +573,176 @@ X_STATUS XSocket::Connect(N_XSOCKADDR* name, int name_len) {
    return X_STATUS_SUCCESS;
  }
  
@@ -9767,22 +10196,33 @@ index 0b44e06aa6bbbdadb38192e76189545095864bd1..5b91baf808a9f4c55f58d65917daba18
 +    setsockopt(replacement, 0xFFFF, 0x0020, reinterpret_cast<const char*>(&on), sizeof(on));
 +  }
 +  if (nonblocking_) {
++#if REX_PLATFORM_WIN32
 +    u_long value = 1;
 +    ioctlsocket(replacement, FIONBIO, &value);
++#else
++    int value = 1;
++    ioctl(int(replacement), FIONBIO, &value);
++#endif
 +  }
 +  // The old socket still holds this port, so it has to go first - two UDP
 +  // sockets cannot bind the same address and port.
++#if REX_PLATFORM_WIN32
 +  closesocket(native_handle_);
++#else
++  close(int(native_handle_));
++#endif
 +  native_handle_ = replacement;
 +  N_XSOCKADDR_IN name = {};
 +  name.sin_family = AF_INET;
 +  name.sin_addr = requested_addr_;
 +  name.sin_port = requested_port_;
 +  ApplyBindRules(&name);
++  name.sin_port = HostPort(uint16_t(requested_port_));  // (the title's port is kept in bound_port_)
 +  if (bind(replacement, reinterpret_cast<sockaddr*>(&name), sizeof(name)) == 0) {
 +    bound_ = true;
-+    bound_port_ = name.sin_port;
-+    REXLOG_INFO("[net] port {} bound again for the online change", uint16_t(name.sin_port));
++    bound_port_ = requested_port_;
++    REXLOG_INFO("[net] port {} bound again for the online change (as {})", uint16_t(requested_port_),
++                uint16_t(name.sin_port));
 +    return true;
 +  }
 +  // Fall back to where it was, so the game is left with a working socket.
@@ -9790,10 +10230,10 @@ index 0b44e06aa6bbbdadb38192e76189545095864bd1..5b91baf808a9f4c55f58d65917daba18
 +  N_XSOCKADDR_IN local = {};
 +  local.sin_family = AF_INET;
 +  local.sin_addr = uint32_t(INADDR_LOOPBACK);
-+  local.sin_port = requested_port_;
++  local.sin_port = HostPort(uint16_t(requested_port_));
 +  if (bind(replacement, reinterpret_cast<sockaddr*>(&local), sizeof(local)) == 0) {
 +    bound_ = true;
-+    bound_port_ = local.sin_port;
++    bound_port_ = requested_port_;
 +  } else {
 +    bound_ = false;
 +  }
@@ -9829,6 +10269,7 @@ index 0b44e06aa6bbbdadb38192e76189545095864bd1..5b91baf808a9f4c55f58d65917daba18
 +}
 +
  X_STATUS XSocket::Bind(N_XSOCKADDR_IN* name, int name_len) {
+-  int ret = bind(native_handle_, (sockaddr*)name, name_len);
 +  // Binding to "any address" (or a LAN address) is what makes Windows Firewall
 +  // ask the player for network access the first time the game runs. Nothing a
 +  // single-machine session does needs other hosts to reach it, so while
@@ -9858,13 +10299,26 @@ index 0b44e06aa6bbbdadb38192e76189545095864bd1..5b91baf808a9f4c55f58d65917daba18
 +    bound_generation_ = NetplayGeneration();
 +  }
 +  ApplyBindRules(name);
-   int ret = bind(native_handle_, (sockaddr*)name, name_len);
++  // The native bind uses a copy with a port below 1024 moved up (HostPort): the
++  // title's own struct keeps its number.
++  N_XSOCKADDR_IN host_name = {};
++  sockaddr* bind_name = reinterpret_cast<sockaddr*>(name);
++  if (name && af_ == AF_INET && name_len >= int(sizeof(N_XSOCKADDR_IN))) {
++    host_name = *name;
++    host_name.sin_port = HostPort(uint16_t(name->sin_port));
++    bind_name = reinterpret_cast<sockaddr*>(&host_name);
++    if (uint16_t(host_name.sin_port) != uint16_t(name->sin_port)) {
++      REXLOG_INFO("[net] port {} bound as {} (ports below 1024 are moved up on every platform)",
++                  uint16_t(name->sin_port), uint16_t(host_name.sin_port));
++    }
++  }
++  int ret = bind(native_handle_, bind_name, name_len);
    if (ret < 0) {
 +    REXLOG_INFO("[net] bind to port {} failed", name ? uint16_t(name->sin_port) : 0);
      return X_STATUS_UNSUCCESSFUL;
    }
  
-@@ -122,6 +699,7 @@ X_STATUS XSocket::Bind(N_XSOCKADDR_IN* name, int name_len) {
+@@ -122,6 +753,7 @@ X_STATUS XSocket::Bind(N_XSOCKADDR_IN* name, int name_len) {
  }
  
  X_STATUS XSocket::Listen(int backlog) {
@@ -9872,7 +10326,7 @@ index 0b44e06aa6bbbdadb38192e76189545095864bd1..5b91baf808a9f4c55f58d65917daba18
    int ret = listen(native_handle_, backlog);
    if (ret < 0) {
      return X_STATUS_UNSUCCESSFUL;
-@@ -163,6 +741,7 @@ int XSocket::Recv(uint8_t* buf, uint32_t buf_len, uint32_t flags) {
+@@ -163,6 +795,7 @@ int XSocket::Recv(uint8_t* buf, uint32_t buf_len, uint32_t flags) {
  
  int XSocket::RecvFrom(uint8_t* buf, uint32_t buf_len, uint32_t flags, N_XSOCKADDR_IN* from,
                        uint32_t* from_len) {
@@ -9880,7 +10334,7 @@ index 0b44e06aa6bbbdadb38192e76189545095864bd1..5b91baf808a9f4c55f58d65917daba18
    // Pop from secure packets first
    // TODO(DrChat): Enable when I commit XNet
    /*
-@@ -186,14 +765,140 @@ int XSocket::RecvFrom(uint8_t* buf, uint32_t buf_len, uint32_t flags, N_XSOCKADD
+@@ -186,14 +819,140 @@ int XSocket::RecvFrom(uint8_t* buf, uint32_t buf_len, uint32_t flags, N_XSOCKADD
    }
    */
  
@@ -9947,7 +10401,7 @@ index 0b44e06aa6bbbdadb38192e76189545095864bd1..5b91baf808a9f4c55f58d65917daba18
 +      if (from) {
 +        from->sin_family = AF_INET;
 +        from->sin_addr = ntohl(picked.src_ina);
-+        from->sin_port = picked.src_port;
++        from->sin_port = TitlePort(picked.src_port);
 +        std::memset(from->x_sin_zero, 0, sizeof(from->x_sin_zero));
 +      }
 +      if (from_len) *from_len = sizeof(sockaddr_in);
@@ -10018,11 +10472,11 @@ index 0b44e06aa6bbbdadb38192e76189545095864bd1..5b91baf808a9f4c55f58d65917daba18
      from->sin_family = nfrom.sin_family;
      from->sin_addr = ntohl(nfrom.sin_addr.s_addr);  // BE <- BE
 -    from->sin_port = nfrom.sin_port;
-+    from->sin_port = ntohs(nfrom.sin_port);  // BE <- BE
++    from->sin_port = TitlePort(ntohs(nfrom.sin_port));  // BE <- BE; a moved port back to the title's
      std::memset(from->x_sin_zero, 0, sizeof(from->x_sin_zero));
    }
  
-@@ -204,12 +909,186 @@ int XSocket::RecvFrom(uint8_t* buf, uint32_t buf_len, uint32_t flags, N_XSOCKADD
+@@ -204,12 +963,186 @@ int XSocket::RecvFrom(uint8_t* buf, uint32_t buf_len, uint32_t flags, N_XSOCKADD
    return ret;
  }
  
@@ -10149,8 +10603,8 @@ index 0b44e06aa6bbbdadb38192e76189545095864bd1..5b91baf808a9f4c55f58d65917daba18
 +      }
 +    }
 +  }).detach();
-+}
-+
+ }
+ 
 +// Returns true when the packet has been taken over by the test link.
 +bool SimHoldPacket(uintptr_t handle, const sockaddr_in& to, const uint8_t* data, uint32_t len) {
 +  const int latency = int(REXCVAR_GET(net_sim_latency));
@@ -10200,8 +10654,8 @@ index 0b44e06aa6bbbdadb38192e76189545095864bd1..5b91baf808a9f4c55f58d65917daba18
 +                     [](const SimPacket& a, const SimPacket& b) { return a.due < b.due; });
 +  }
 +  return true;
- }
- 
++}
++
 +}  // namespace
 +
  int XSocket::SendTo(uint8_t* buf, uint32_t buf_len, uint32_t flags, N_XSOCKADDR_IN* to,
@@ -10210,7 +10664,7 @@ index 0b44e06aa6bbbdadb38192e76189545095864bd1..5b91baf808a9f4c55f58d65917daba18
    // Send 2 copies of the packet: One to XNet (for network security) and an
    // unencrypted copy for other Xenia hosts.
    // TODO(DrChat): Enable when I commit XNet.
-@@ -221,15 +1100,121 @@ int XSocket::SendTo(uint8_t* buf, uint32_t buf_len, uint32_t flags, N_XSOCKADDR_
+@@ -221,15 +1154,121 @@ int XSocket::SendTo(uint8_t* buf, uint32_t buf_len, uint32_t flags, N_XSOCKADDR_
    }
    */
  
@@ -10242,9 +10696,11 @@ index 0b44e06aa6bbbdadb38192e76189545095864bd1..5b91baf808a9f4c55f58d65917daba18
 +    nto.sin_addr.s_addr = htonl(uint32_t(to->sin_addr));
      nto.sin_family = to->sin_family;
 -    nto.sin_port = to->sin_port;
-+    nto.sin_port = htons(uint16_t(to->sin_port));
-+  }
-+
++    nto.sin_port = htons(HostPort(uint16_t(to->sin_port)));  // a port below 1024 moved up
+   }
+ 
+-  return sendto(native_handle_, reinterpret_cast<char*>(buf), buf_len, flags,
+-                to ? (sockaddr*)&nto : nullptr, to_len);
 +  int sent;
 +  const auto send_began = std::chrono::steady_clock::now();
 +  std::vector<uint8_t> tagged;
@@ -10276,7 +10732,7 @@ index 0b44e06aa6bbbdadb38192e76189545095864bd1..5b91baf808a9f4c55f58d65917daba18
 +  }
 +  if (to && sent >= 0 && REXCVAR_GET(net_stats) && rex::kernel::xam::netplay::Enabled()) {
 +    NoteNetFlow(true, "send", nto.sin_addr.s_addr, ntohs(nto.sin_port), buf_len);
-   }
++  }
 +  if (to && sent > 0 && rex::kernel::xam::netplay::Enabled()) {
 +    LogOnePacket("out", nto.sin_addr.s_addr, ntohs(nto.sin_port), buf, buf_len);
 +    NotePacketTrace(true, buf_len, nto.sin_addr.s_addr, 0);
@@ -10308,9 +10764,7 @@ index 0b44e06aa6bbbdadb38192e76189545095864bd1..5b91baf808a9f4c55f58d65917daba18
 +  }
 +  return sent;
 +}
- 
--  return sendto(native_handle_, reinterpret_cast<char*>(buf), buf_len, flags,
--                to ? (sockaddr*)&nto : nullptr, to_len);
++
 +// Gives the socket a port on the relay's virtual LAN (a free one if the title
 +// never bound it) and has the relay thread queue that port's packets here.
 +void XSocket::RelayEnsurePort() {
@@ -10337,6 +10791,29 @@ index 0b44e06aa6bbbdadb38192e76189545095864bd1..5b91baf808a9f4c55f58d65917daba18
  }
  
  bool XSocket::QueuePacket(uint32_t src_ip, uint16_t src_port, const uint8_t* buf, size_t len) {
+diff --git a/src/ui/CMakeLists.txt b/src/ui/CMakeLists.txt
+index 2ab063141e00fb046a47f7f7dc41a9631772923b..a644dd5228893e159b184ec80c1f273fb52cdfa8 100644
+--- a/src/ui/CMakeLists.txt
++++ b/src/ui/CMakeLists.txt
+@@ -141,12 +141,17 @@ endif()
+ if(NOT WIN32)
+     find_package(PkgConfig REQUIRED)
+     pkg_check_modules(X11_XCB REQUIRED x11-xcb)
++    # Required, not optional: vulkan/api.h pulls in <wayland-client.h> on every
++    # Linux build.
++    pkg_check_modules(WAYLAND REQUIRED wayland-client)
+ 
+-    target_include_directories(rexui PRIVATE
++    target_include_directories(rexui PUBLIC
+         ${X11_XCB_INCLUDE_DIRS}
++        ${WAYLAND_INCLUDE_DIRS}
+     )
+     target_link_libraries(rexui PUBLIC
+         ${X11_XCB_LIBRARIES}
++        ${WAYLAND_LIBRARIES}
+     )
+ endif()
+ 
 diff --git a/src/ui/d3d12/d3d12_presenter.cpp b/src/ui/d3d12/d3d12_presenter.cpp
 index 306118eec4e23646e5bacb77aa0b9468e60b6137..7b4672a7389dac36918868d2471a0476f1c539f4 100644
 --- a/src/ui/d3d12/d3d12_presenter.cpp
@@ -10971,6 +11448,39 @@ index 7360ed98ba3fa923789f4035c1e7a7c10bfdb2c1..2b5c09d59b9e22cc291d018d4097e61e
      return PaintMode::kUIThreadOnRequest;
    }
    if (!ui_drawers_.empty()) {
+diff --git a/src/ui/renderdoc_api.cpp b/src/ui/renderdoc_api.cpp
+index ce81e1b90dca7934d147a65fa1315bcdf1c5c97f..7ca477fcbc3bc3e09be398057fa65785cfc8de07 100644
+--- a/src/ui/renderdoc_api.cpp
++++ b/src/ui/renderdoc_api.cpp
+@@ -12,6 +12,10 @@
+ #include <rex/logging.h>
+ #include <rex/ui/renderdoc_api.h>
+ 
++#if REX_PLATFORM_LINUX
++#include <dlfcn.h>
++#endif
++
+ namespace rex {
+ namespace ui {
+ 
+@@ -23,6 +27,17 @@ std::unique_ptr<RenderDocAPI> RenderDocAPI::CreateIfConnected() {
+   // Try to load the RenderDoc library. If RenderDoc is attached, the library
+   // should already be loaded into the process and this will increment the
+   // reference count. If not attached, the load will fail and we return nullptr.
++#if REX_PLATFORM_LINUX
++  // Only when RenderDoc already injected it: SteamOS and many distros install
++  // librenderdoc.so system-wide, and loading it ourselves switches RenderDoc's
++  // Vulkan capture hooks on for the whole run (GoldenEye on a Steam Deck: 40 fps
++  // instead of 60).
++  if (void* injected = dlopen(platform::lib_names::kRenderDoc, RTLD_NOW | RTLD_NOLOAD)) {
++    dlclose(injected);
++  } else {
++    return nullptr;
++  }
++#endif
+   if (!renderdoc_api->library_.Load(platform::lib_names::kRenderDoc)) {
+     return nullptr;
+   }
 diff --git a/src/ui/rex_app.cpp b/src/ui/rex_app.cpp
 index 25976b4011c4b574d670fc464da88ff147ec620e..caba3e67d67a9f2da13f71ec5391970346bb3048 100644
 --- a/src/ui/rex_app.cpp
@@ -11228,11 +11738,96 @@ index 25976b4011c4b574d670fc464da88ff147ec620e..caba3e67d67a9f2da13f71ec53919703
  }
  
  }  // namespace rex
+diff --git a/src/ui/surface_gnulinux.cpp b/src/ui/surface_gnulinux.cpp
+index a6ea800d976a134227c108bfa5c7cff44583f7da..c6f57300d7d19cbf29919a7264794f7244d14afd 100644
+--- a/src/ui/surface_gnulinux.cpp
++++ b/src/ui/surface_gnulinux.cpp
+@@ -11,6 +11,8 @@
+ 
+ #include <cstdlib>
+ 
++#include <SDL3/SDL.h>
++
+ #include <rex/ui/surface_gnulinux.h>
+ 
+ namespace rex {
+@@ -28,5 +30,15 @@ bool XcbWindowSurface::GetSizeImpl(uint32_t& width_out, uint32_t& height_out) co
+   return true;
+ }
+ 
++bool WaylandSurface::GetSizeImpl(uint32_t& width_out, uint32_t& height_out) const {
++  int w = 0, h = 0;
++  if (!SDL_GetWindowSizeInPixels(sdl_window_, &w, &h) || w <= 0 || h <= 0) {
++    return false;
++  }
++  width_out = uint32_t(w);
++  height_out = uint32_t(h);
++  return true;
++}
++
+ }  // namespace ui
+ }  // namespace rex
+diff --git a/src/ui/vulkan/vulkan_instance.cpp b/src/ui/vulkan/vulkan_instance.cpp
+index 0d2ded393ebd45cebdfe499e203e7990cd65b438..d87e13f1b3f2181e2d9876431f6a84b5c7ef42f8 100644
+--- a/src/ui/vulkan/vulkan_instance.cpp
++++ b/src/ui/vulkan/vulkan_instance.cpp
+@@ -107,6 +107,11 @@ std::unique_ptr<VulkanInstance> VulkanInstance::Create(const bool with_surface,
+     requested_extensions.emplace("VK_KHR_xcb_surface",
+                                  &vulkan_instance->extensions_.ext_KHR_xcb_surface);
+ #endif
++#ifdef VK_USE_PLATFORM_WAYLAND_KHR
++    // #7.
++    requested_extensions.emplace("VK_KHR_wayland_surface",
++                                 &vulkan_instance->extensions_.ext_KHR_wayland_surface);
++#endif
+ #ifdef VK_USE_PLATFORM_ANDROID_KHR
+     // #9.
+     requested_extensions.emplace("VK_KHR_android_surface",
+@@ -370,6 +375,11 @@ std::unique_ptr<VulkanInstance> VulkanInstance::Create(const bool with_surface,
+ #include <rex/ui/vulkan/functions/instance_khr_xcb_surface.inc>
+   }
+ #endif
++#ifdef VK_USE_PLATFORM_WAYLAND_KHR
++  if (vulkan_instance->extensions_.ext_KHR_wayland_surface) {
++#include <rex/ui/vulkan/functions/instance_khr_wayland_surface.inc>
++  }
++#endif
+ #ifdef VK_USE_PLATFORM_ANDROID_KHR
+   if (vulkan_instance->extensions_.ext_KHR_android_surface) {
+ #include <rex/ui/vulkan/functions/instance_khr_android_surface.inc>
 diff --git a/src/ui/vulkan/vulkan_presenter.cpp b/src/ui/vulkan/vulkan_presenter.cpp
-index 30bafbafdc1b96422a26587c57f18d7ac8c49a00..dc24ac68c1853b0ee8af42cb346623ca2c29fa71 100644
+index 30bafbafdc1b96422a26587c57f18d7ac8c49a00..8d88a67dc7f3abaee34ed0fdbbe22598d8e58e81 100644
 --- a/src/ui/vulkan/vulkan_presenter.cpp
 +++ b/src/ui/vulkan/vulkan_presenter.cpp
-@@ -1347,9 +1347,20 @@ VkSwapchainKHR VulkanPresenter::PaintContext::CreateSwapchainForVulkanSurface(
+@@ -426,6 +426,9 @@ Surface::TypeFlags VulkanPresenter::GetSurfaceTypesSupportedByInstance(
+   }
+ #endif
+ #if REX_PLATFORM_GNU_LINUX
++  if (instance_extensions.ext_KHR_wayland_surface) {
++    type_flags |= Surface::kTypeFlag_WaylandSurface;
++  }
+   if (instance_extensions.ext_KHR_xcb_surface) {
+     type_flags |= Surface::kTypeFlag_XcbWindow;
+   }
+@@ -810,6 +813,17 @@ VulkanPresenter::ConnectOrReconnectPaintingToSurfaceFromUIThread(Surface& new_su
+         vulkan_surface_create_result = ifn.vkCreateXcbSurfaceKHR(
+             instance, &surface_create_info, nullptr, &paint_context_.vulkan_surface);
+       } break;
++      case Surface::kTypeIndex_WaylandSurface: {
++        auto& wayland_surface = static_cast<const WaylandSurface&>(new_surface);
++        VkWaylandSurfaceCreateInfoKHR surface_create_info;
++        surface_create_info.sType = VK_STRUCTURE_TYPE_WAYLAND_SURFACE_CREATE_INFO_KHR;
++        surface_create_info.pNext = nullptr;
++        surface_create_info.flags = 0;
++        surface_create_info.display = wayland_surface.display();
++        surface_create_info.surface = wayland_surface.surface();
++        vulkan_surface_create_result = ifn.vkCreateWaylandSurfaceKHR(
++            instance, &surface_create_info, nullptr, &paint_context_.vulkan_surface);
++      } break;
+ #endif
+ #if REX_PLATFORM_WIN32
+       case Surface::kTypeIndex_Win32Hwnd: {
+@@ -1347,9 +1361,20 @@ VkSwapchainKHR VulkanPresenter::PaintContext::CreateSwapchainForVulkanSurface(
    // interfering with GPU command processing, and also to allow tearing so
    // variable refresh rate may be used where it's available.
    // Note: If the priorities here are changes, update the cvar descriptions.
@@ -11256,8 +11851,43 @@ index 30bafbafdc1b96422a26587c57f18d7ac8c49a00..dc24ac68c1853b0ee8af42cb346623ca
      // Allowing tearing to reduce latency, and possibly variable refresh rate
      // (though on Windows with borderless fullscreen, GDI copying is used
      // instead of independent flip, so it's not supported there).
+diff --git a/src/ui/window.cpp b/src/ui/window.cpp
+index 6b75faea619a9c2abafcc25a88a3cc97ef555f2f..1d613982fe8083336f6562722f507a973490759b 100644
+--- a/src/ui/window.cpp
++++ b/src/ui/window.cpp
+@@ -40,6 +40,12 @@ REXCVAR_DEFINE_INT32(monitor, 0, "UI/Window",
+     .range(0, 16)
+     .lifecycle(rex::cvar::Lifecycle::kRequiresRestart);
+ 
++REXCVAR_DEFINE_STRING(video_driver, "", "UI/Window",
++                      "SDL video driver to use, such as \"wayland\" or \"x11\"; set, it wins over "
++                      "SDL_VIDEO_DRIVER. Empty: x11 on Linux unless SDL_VIDEO_DRIVER says otherwise. Command "
++                      "line only: SDL starts before the config file is read")
++    .lifecycle(rex::cvar::Lifecycle::kRequiresRestart);
++
+ REXCVAR_DEFINE_INT32(video_mode_width, 1280, "Display", "Guest video mode width in pixels")
+     .range(640, 0x0FFF)
+     .lifecycle(rex::cvar::Lifecycle::kRequiresRestart);
+@@ -446,9 +452,16 @@ void Window::OnSurfaceChanged(bool new_surface_potentially_exists) {
+     return;
+   }
+ 
+-  presenter_surface_ = CreateSurface(presenter_->GetSupportedSurfaceTypes());
++  Surface::TypeFlags supported_types = presenter_->GetSupportedSurfaceTypes();
++  presenter_surface_ = CreateSurface(supported_types);
+   if (presenter_surface_) {
+     presenter_->SetWindowSurfaceFromUIThread(this, presenter_surface_.get());
++  } else if (phase_ == Phase::kOpen) {
++    // Usually a session whose native surface extension the driver lacks.
++    REXLOG_ERROR(
++        "No presentable surface for this window. The graphics provider supports surface types "
++        "{:#x}. Set the video_driver cvar to force a different session type.",
++        supported_types);
+   }
+ }
+ 
 diff --git a/src/ui/window_sdl.cpp b/src/ui/window_sdl.cpp
-index c37e5509d971d455aa720aad25dda9bc649c5682..ab57949079bcdfcf98fb5cea97c4fe069de882d7 100644
+index c37e5509d971d455aa720aad25dda9bc649c5682..f58008f73ad3855cb09b6db75a8078f7b5e571d0 100644
 --- a/src/ui/window_sdl.cpp
 +++ b/src/ui/window_sdl.cpp
 @@ -221,6 +221,81 @@ void* WindowSDL::GetNativeWindowHandle() const {
@@ -11360,7 +11990,23 @@ index c37e5509d971d455aa720aad25dda9bc649c5682..ab57949079bcdfcf98fb5cea97c4fe06
  }
  
  void WindowSDL::ApplyNewTitle() {
-@@ -458,7 +543,8 @@ void WindowSDL::HandleMouseEvent(SDL_Event& event) {
+@@ -312,6 +397,15 @@ std::unique_ptr<Surface> WindowSDL::CreateSurfaceImpl(Surface::TypeFlags allowed
+     }
+   }
+ #else
++  if (allowed_types & Surface::kTypeFlag_WaylandSurface) {
++    auto* wl_display_ptr = static_cast<struct wl_display*>(
++        SDL_GetPointerProperty(props, SDL_PROP_WINDOW_WAYLAND_DISPLAY_POINTER, nullptr));
++    auto* wl_surface_ptr = static_cast<struct wl_surface*>(
++        SDL_GetPointerProperty(props, SDL_PROP_WINDOW_WAYLAND_SURFACE_POINTER, nullptr));
++    if (wl_display_ptr && wl_surface_ptr) {
++      return std::make_unique<WaylandSurface>(wl_display_ptr, wl_surface_ptr, sdl_window_);
++    }
++  }
+   if (allowed_types & Surface::kTypeFlag_XcbWindow) {
+     auto* display = static_cast<Display*>(
+         SDL_GetPointerProperty(props, SDL_PROP_WINDOW_X11_DISPLAY_POINTER, nullptr));
+@@ -458,7 +552,8 @@ void WindowSDL::HandleMouseEvent(SDL_Event& event) {
          RearmCursorAutoHideTimer();
        }
        MouseEvent e(this, MouseEvent::Button::kNone, int32_t(event.motion.x * density),
@@ -11370,8 +12016,60 @@ index c37e5509d971d455aa720aad25dda9bc649c5682..ab57949079bcdfcf98fb5cea97c4fe06
        OnMouseMove(e, destruction_receiver);
        break;
      }
+diff --git a/src/ui/windowed_app_context_sdl.cpp b/src/ui/windowed_app_context_sdl.cpp
+index 0fa0974fc632cb386439a941e58b30bb10e44184..54671e032533bb8152eaa74eb84a9ab6c9cfb210 100644
+--- a/src/ui/windowed_app_context_sdl.cpp
++++ b/src/ui/windowed_app_context_sdl.cpp
+@@ -12,11 +12,15 @@
+ #include <rex/ui/windowed_app_context_sdl.h>
+ 
+ #include <cstdlib>
++#include <string>
++#include <vector>
+ 
+ #include <SDL3/SDL.h>
+ 
++#include <rex/cvar.h>
+ #include <rex/logging.h>
+ #include <rex/platform.h>
++#include <rex/ui/flags.h>
+ #include <rex/ui/window_sdl.h>
+ 
+ namespace rex::ui {
+@@ -31,16 +35,27 @@ SDLWindowedAppContext::~SDLWindowedAppContext() {
+ }
+ 
+ bool SDLWindowedAppContext::Initialize() {
++  // Picked before SDL_InitSubSystem, long before a graphics instance can say
++  // which surface extensions it has, so the cvar is the escape hatch: when set
++  // it wins over everything, SDL_VIDEO_DRIVER in the environment included.
++  std::string requested_driver = REXCVAR_GET(video_driver);
++  if (!requested_driver.empty()) {
++    SDL_SetHintWithPriority(SDL_HINT_VIDEO_DRIVER, requested_driver.c_str(), SDL_HINT_OVERRIDE);
++  }
+ #if !REX_PLATFORM_WIN32
+-  // The Surface types the presenters consume are Win32Hwnd and XcbWindow;
+-  // force X11 so an xcb connection is retrievable (there is no Wayland
+-  // surface type).
+-  SDL_SetHint(SDL_HINT_VIDEO_DRIVER, "x11");
++  else {
++    // Default X11 (Xwayland on a Wayland desktop; gamescope is X11), as before
++    // the Wayland surface type; a normal-priority hint, so SDL_VIDEO_DRIVER in
++    // the environment (a title's launcher picking wayland,x11) still decides.
++    SDL_SetHint(SDL_HINT_VIDEO_DRIVER, "x11");
++  }
+ #endif
+   if (!SDL_InitSubSystem(SDL_INIT_VIDEO)) {
+     REXLOG_ERROR("SDL_InitSubSystem(SDL_INIT_VIDEO) failed: {}", SDL_GetError());
+     return false;
+   }
++  const char* video_driver_in_use = SDL_GetCurrentVideoDriver();
++  REXLOG_INFO("SDL video driver: {}", video_driver_in_use ? video_driver_in_use : "unknown");
+   uint32_t first = SDL_RegisterEvents(2);
+   if (first == 0) {
+     REXLOG_ERROR("SDL_RegisterEvents failed: {}", SDL_GetError());
 diff --git a/thirdparty/CMakeLists.txt b/thirdparty/CMakeLists.txt
-index 3cc4e220269b475802ba4bd9ef33bff7ff431c92..88bd76953e528afddc07b77bf583d784def48326 100644
+index 3cc4e220269b475802ba4bd9ef33bff7ff431c92..dee7ab922a4ef56c0aac9529a5bbcac8445db319 100644
 --- a/thirdparty/CMakeLists.txt
 +++ b/thirdparty/CMakeLists.txt
 @@ -113,7 +113,10 @@ target_compile_options(aes128 PRIVATE -w)
@@ -11386,3 +12084,16 @@ index 3cc4e220269b475802ba4bd9ef33bff7ff431c92..88bd76953e528afddc07b77bf583d784
  add_library(mspack STATIC
      ${MSPACK_DIR}/lzxd.c
  )
+@@ -268,8 +271,11 @@ set(SDL_DISKAUDIO OFF CACHE BOOL "" FORCE)
+ set(SDL_DUMMYAUDIO OFF CACHE BOOL "" FORCE)
+ set(SDL_DUMMYVIDEO OFF CACHE BOOL "" FORCE)
+ 
+-# Linux audio backends
++# Linux video and audio backends. Both video drivers are always built so the
++# one in use stays a runtime choice.
+ if(UNIX AND NOT APPLE)
++    set(SDL_X11               ON  CACHE BOOL "" FORCE)
++    set(SDL_WAYLAND           ON  CACHE BOOL "" FORCE)
+     set(SDL_ALSA              ON  CACHE BOOL "" FORCE)
+     set(SDL_ALSA_SHARED       ON  CACHE BOOL "" FORCE)
+     set(SDL_PULSEAUDIO        ON  CACHE BOOL "" FORCE)

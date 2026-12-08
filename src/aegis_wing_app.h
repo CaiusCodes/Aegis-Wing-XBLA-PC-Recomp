@@ -20,6 +20,17 @@
 
 #ifdef _WIN32
 #include <windows.h>
+#else
+#include <spawn.h>
+#include <unistd.h>
+
+#include <cerrno>
+#include <fstream>
+#include <vector>
+
+#include <SDL3/SDL_messagebox.h>
+
+extern char** environ;
 #endif
 
 #include <imgui.h>
@@ -44,6 +55,7 @@
 #include "aegis_wing_menu_pointer.h"
 #include "aegis_wing_paths.h"
 #include "aegis_wing_system_info.h"
+#include "aegis_wing_test_capture.h"
 #include "aegis_wing_pc_patches.h"
 #include "aegis_wing_pc_settings.h"
 #include "aegis_wing_player_names.h"
@@ -716,6 +728,31 @@ class AegisWingApp : public rex::ReXApp {
     if (restarting.exchange(true)) return;
     std::thread([] {
       std::this_thread::sleep_for(std::chrono::milliseconds(1500));
+#ifndef _WIN32
+      // Linux: this program again with the same arguments.
+      std::vector<std::string> args;
+      {
+        std::ifstream cmdline("/proc/self/cmdline", std::ios::binary);
+        for (std::string arg; std::getline(cmdline, arg, '\0');) args.push_back(arg);
+      }
+      std::error_code error;
+      const std::string exe = std::filesystem::read_symlink("/proc/self/exe", error).string();
+      std::vector<char*> argv;
+      for (std::string& arg : args) argv.push_back(arg.data());
+      argv.push_back(nullptr);
+      pid_t pid = 0;
+      const int spawn_error =
+          args.empty() || exe.empty()
+              ? ENOENT
+              : posix_spawn(&pid, exe.c_str(), nullptr, nullptr, argv.data(), environ);
+      if (spawn_error != 0) {
+        REXLOG_WARN("Render scale: could not restart the game (error {}); "
+                    "the new scale applies next time it starts",
+                    spawn_error);
+        restarting = false;
+        return;
+      }
+#else
       wchar_t exe[MAX_PATH];
       const DWORD length = GetModuleFileNameW(nullptr, exe, MAX_PATH);
       std::wstring command = GetCommandLineW();
@@ -735,6 +772,7 @@ class AegisWingApp : public rex::ReXApp {
       AllowSetForegroundWindow(process.dwProcessId);
       CloseHandle(process.hThread);
       CloseHandle(process.hProcess);
+#endif
       REXLOG_INFO("Render scale {}x chosen: restarting the game",
                   GetPcRenderScale());
       rex::FlushLogging();
@@ -826,11 +864,11 @@ class AegisWingApp : public rex::ReXApp {
     paths.cache_root = user_data / "cache";
     paths.config_path = aegis_wing::ConfigPath();
 
-#ifdef _WIN32
     // Release packages intentionally omit the copyrighted game data. Give a
     // clear, actionable message before ReXGlue attempts to mount an empty
     // assets directory and reports a much less useful startup failure.
     if (!std::filesystem::exists(paths.game_data_root / "default.xex")) {
+#ifdef _WIN32
       MessageBoxW(
           nullptr,
           L"Aegis Wing game data has not been imported yet.\n\n"
@@ -838,9 +876,16 @@ class AegisWingApp : public rex::ReXApp {
           L"your Xbox 360 Aegis Wing package.",
           L"Aegis Wing",
           MB_OK | MB_ICONINFORMATION);
+#else
+      SDL_ShowSimpleMessageBox(
+          SDL_MESSAGEBOX_INFORMATION, "Aegis Wing",
+          "Aegis Wing game data has not been imported yet.\n\n"
+          "Start \"Aegis Wing.sh\" in the main Aegis Wing folder and select "
+          "your Xbox 360 Aegis Wing package.",
+          nullptr);
+#endif
       std::_Exit(0);
     }
-#endif
   }
 
   void OnPreSetup(rex::RuntimeConfig& config) override {
@@ -1025,6 +1070,17 @@ class AegisWingApp : public rex::ReXApp {
         if (step.rfind("Shot:", 0) == 0) {
           REXLOG_INFO("[test-script] {}", step);  // a capture marker for the test tools
           rex::FlushLogging();
+          // Also the game's own picture: userdata/screenshots/<name>.png.
+          std::string name = step.substr(5);
+          for (char& c : name) {
+            if (!std::isalnum(static_cast<unsigned char>(c)) && c != '-' && c != '_') c = '_';
+          }
+          auto* app = current_instance_;
+          auto* graphics = app && app->runtime() ? app->runtime()->graphics_system() : nullptr;
+          if (!name.empty() && graphics) {
+            aegis_wing::SaveGuestScreenshot(graphics->presenter(),
+                                            aegis_wing::UserDataPath() / "screenshots" / (name + ".png"));
+          }
           continue;
         }
         // Set:name=value sets a setting for this run only (not saved), e.g.

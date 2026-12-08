@@ -85,12 +85,12 @@ foreach ($file in @("README.txt", "aegis_wing.toml", "player_names.txt", "aegis_
 # the development build's patched copy (made by tools\Patch-PcMenuText.ps1).
 $patchedMenus = Join-Path $buildRoot "assets\Media\Wingmen.xzp"
 if (Test-Path -LiteralPath $patchedMenus -PathType Leaf) {
-    $constant = [regex]::Match([IO.File]::ReadAllText((Join-Path $packagingRoot "launcher\core.cpp")),
+    $constant = [regex]::Match([IO.File]::ReadAllText((Join-Path $packagingRoot "launcher\game_build.h")),
         'kPatchedMenuSha256 = "([0-9A-F]{64})"')
-    if (-not $constant.Success) { throw "kPatchedMenuSha256 was not found in packaging\launcher\core.cpp." }
+    if (-not $constant.Success) { throw "kPatchedMenuSha256 was not found in packaging\launcher\game_build.h." }
     $actual = (Get-FileHash -LiteralPath $patchedMenus -Algorithm SHA256).Hash
     if ($actual -ne $constant.Groups[1].Value) {
-        throw "kPatchedMenuSha256 in packaging\launcher\core.cpp ($($constant.Groups[1].Value)) does not match the patched menu archive ($actual). Update the constant."
+        throw "kPatchedMenuSha256 in packaging\launcher\game_build.h ($($constant.Groups[1].Value)) does not match the patched menu archive ($actual). Update the constant."
     }
 }
 

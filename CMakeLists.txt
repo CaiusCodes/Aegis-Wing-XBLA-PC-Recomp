@@ -19,6 +19,21 @@ if(CMAKE_CXX_COMPILER_ID MATCHES "Clang|GNU")
         cmake_path(CONVERT "${REXSDK_DIR}" TO_CMAKE_PATH_LIST _aw_sdk_root NORMALIZE)
         add_compile_options("-ffile-prefix-map=${_aw_sdk_root}=rexglue-sdk")
     endif()
+    # Linux: anything else under the builder's home (a build container's home,
+    # libraries fetched there) loses that prefix too. (Clang tries the longest
+    # matching prefix first, so the two maps above still name the project and
+    # the SDK.)
+    if(NOT WIN32 AND DEFINED ENV{HOME} AND NOT "$ENV{HOME}" STREQUAL "")
+        add_compile_options("-ffile-prefix-map=$ENV{HOME}/=")
+    endif()
+endif()
+
+# Linux: the game finds librexruntime.so and librexgpu-xenos.so beside itself
+# (the release keeps them together in resources/runtime). Set before the SDK is
+# added so its shared libraries get it too.
+if(NOT WIN32)
+    set(CMAKE_BUILD_RPATH "$ORIGIN")
+    set(CMAKE_INSTALL_RPATH "$ORIGIN")
 endif()
 
 # The ReXGlue submodule is upstream v0.9.0; apply this project's SDK changes
@@ -62,6 +77,7 @@ set(AEGISWING_SOURCES
     src/aegis_wing_score_capture.cpp
     src/aegis_wing_usbcam.cpp
     src/aegis_wing_system_info.cpp
+    src/aegis_wing_test_capture.cpp
     src/aegis_wing_update_check.cpp
 )
 
@@ -173,15 +189,40 @@ endif()
 
 # Keep a runnable development layout beside the executable. The extracted
 # retail data remains separate from the generated/recompiled host sources.
-add_custom_command(TARGET aegis_wing POST_BUILD
-    COMMAND ${CMAKE_COMMAND} -E copy_directory
-        "${CMAKE_CURRENT_SOURCE_DIR}/game"
-        "$<TARGET_FILE_DIR:aegis_wing>/assets"
-    COMMAND ${CMAKE_COMMAND} -E copy_if_different
-        "${CMAKE_CURRENT_SOURCE_DIR}/aegis_wing.toml"
-        "$<TARGET_FILE_DIR:aegis_wing>/aegis_wing.toml"
-    COMMAND powershell -NoProfile -ExecutionPolicy Bypass
-        -File "${CMAKE_CURRENT_SOURCE_DIR}/tools/Patch-PcMenuText.ps1"
-        -ArchivePath "$<TARGET_FILE_DIR:aegis_wing>/assets/Media/Wingmen.xzp"
-    COMMENT "Staging Aegis Wing game data and portable defaults"
-)
+# (Linux: tools/make_linux_release.sh builds the release layout, and its
+# setup tool imports the game data, as a player's copy does.)
+if(WIN32)
+    add_custom_command(TARGET aegis_wing POST_BUILD
+        COMMAND ${CMAKE_COMMAND} -E copy_directory
+            "${CMAKE_CURRENT_SOURCE_DIR}/game"
+            "$<TARGET_FILE_DIR:aegis_wing>/assets"
+        COMMAND ${CMAKE_COMMAND} -E copy_if_different
+            "${CMAKE_CURRENT_SOURCE_DIR}/aegis_wing.toml"
+            "$<TARGET_FILE_DIR:aegis_wing>/aegis_wing.toml"
+        COMMAND powershell -NoProfile -ExecutionPolicy Bypass
+            -File "${CMAKE_CURRENT_SOURCE_DIR}/tools/Patch-PcMenuText.ps1"
+            -ArchivePath "$<TARGET_FILE_DIR:aegis_wing>/assets/Media/Wingmen.xzp"
+        COMMENT "Staging Aegis Wing game data and portable defaults"
+    )
+else()
+    # The Linux release's setup tool (resources/runtime/aegis_wing_setup):
+    # imports the player's package with the Windows launcher's package reader
+    # and menu patcher (packaging/linux/aegis_wing_setup.cpp). GPL-3.0 as the
+    # launcher, because of stfs.cpp; a separate program from the game.
+    file(READ "${CMAKE_CURRENT_SOURCE_DIR}/packaging/aegis_wing.toml" _aw_default_config)
+    file(CONFIGURE OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/generated_include/aegis_wing_default_config.h"
+        CONTENT "// Generated from packaging/aegis_wing.toml by CMakeLists.txt.\n#pragma once\n\ninline constexpr char kAegisWingDefaultConfig[] = R\"AWCFG(@_aw_default_config@)AWCFG\";\n"
+        @ONLY)
+    set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS
+        "${CMAKE_CURRENT_SOURCE_DIR}/packaging/aegis_wing.toml")
+    add_executable(aegis_wing_setup
+        packaging/linux/aegis_wing_setup.cpp
+        packaging/launcher/stfs.cpp
+        packaging/launcher/menu_patch.cpp)
+    target_include_directories(aegis_wing_setup PRIVATE
+        "${CMAKE_CURRENT_SOURCE_DIR}/packaging/launcher"
+        "${CMAKE_CURRENT_BINARY_DIR}/generated_include")
+    target_compile_definitions(aegis_wing_setup PRIVATE
+        AEGISWING_VERSION="${AEGISWING_VERSION}")
+    add_dependencies(aegis_wing aegis_wing_setup)
+endif()

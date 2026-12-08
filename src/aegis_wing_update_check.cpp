@@ -1,9 +1,20 @@
 #include "aegis_wing_update_check.h"
 
+#ifdef _WIN32
 #include <windows.h>
 #include <shellapi.h>
 #include <winhttp.h>
+#else
+#include <spawn.h>
+#include <sys/wait.h>
+#include <unistd.h>
 
+#include <cstring>
+
+extern char** environ;
+#endif
+
+#include <algorithm>
 #include <atomic>
 #include <cctype>
 #include <mutex>
@@ -17,11 +28,19 @@
 namespace aegis_wing {
 namespace {
 
+#ifdef _WIN32
 constexpr wchar_t kApiHost[] = L"api.github.com";
 constexpr wchar_t kApiPath[] = L"/repos/CaiusCodes/Aegis-Wing-XBLA-PC-Recomp/releases/latest";
 // Always this page, never a link taken from the response.
 constexpr wchar_t kReleasesPage[] =
     L"https://github.com/CaiusCodes/Aegis-Wing-XBLA-PC-Recomp/releases/latest";
+#else
+constexpr char kApiUrl[] =
+    "https://api.github.com/repos/CaiusCodes/Aegis-Wing-XBLA-PC-Recomp/releases/latest";
+// Always this page, never a link taken from the response.
+constexpr char kReleasesPage[] =
+    "https://github.com/CaiusCodes/Aegis-Wing-XBLA-PC-Recomp/releases/latest";
+#endif
 
 std::atomic<UpdateState> g_state{UpdateState::kIdle};
 std::mutex g_mutex;
@@ -53,6 +72,47 @@ bool IsNewer(const std::string& latest, const std::string& current) {
   return a > b;
 }
 
+#ifndef _WIN32
+// Runs `args[0]` (looked up in PATH) and returns its standard output, at most
+// 1 MB, or empty if it could not run or failed.
+std::string RunAndRead(std::vector<std::string> args) {
+  std::string out;
+  int pipe_fds[2];
+  if (pipe(pipe_fds) != 0) return out;
+  posix_spawn_file_actions_t actions;
+  posix_spawn_file_actions_init(&actions);
+  posix_spawn_file_actions_adddup2(&actions, pipe_fds[1], STDOUT_FILENO);
+  posix_spawn_file_actions_addclose(&actions, pipe_fds[0]);
+  posix_spawn_file_actions_addclose(&actions, pipe_fds[1]);
+  std::vector<char*> argv;
+  for (std::string& arg : args) argv.push_back(arg.data());
+  argv.push_back(nullptr);
+  pid_t pid = 0;
+  const int spawned = posix_spawnp(&pid, argv[0], &actions, nullptr, argv.data(), environ);
+  posix_spawn_file_actions_destroy(&actions);
+  close(pipe_fds[1]);
+  if (spawned == 0) {
+    char buffer[4096];
+    for (ssize_t n; (n = read(pipe_fds[0], buffer, sizeof(buffer))) > 0;) {
+      if (out.size() < (1u << 20)) out.append(buffer, size_t(n));  // a release record is a few KB
+    }
+    int status = 0;
+    waitpid(pid, &status, 0);
+    if (!WIFEXITED(status) || WEXITSTATUS(status) != 0) out.clear();
+  }
+  close(pipe_fds[0]);
+  return out;
+}
+
+// The body of GET kApiUrl through the system's curl (every desktop Linux and
+// SteamOS has it), or empty on any failure. The same request as on Windows:
+// one GET, this User-Agent, nothing else sent.
+std::string HttpGet() {
+  return RunAndRead({"curl", "--silent", "--fail", "--max-time", "15", "--proto", "=https",
+                     "--user-agent", std::string("AegisWingPC/") + AEGISWING_VERSION, "--header",
+                     "Accept: application/vnd.github+json", kApiUrl});
+}
+#else
 // The body of GET https://api.github.com/<path>, or empty on any failure.
 std::string HttpGet() {
   const std::wstring agent = L"AegisWingPC/" + std::wstring(AEGISWING_VERSION, AEGISWING_VERSION +
@@ -91,6 +151,7 @@ std::string HttpGet() {
   WinHttpCloseHandle(session);
   return body;
 }
+#endif
 
 // The "tag_name" string from the release JSON.
 std::string TagName(const std::string& json) {
@@ -139,7 +200,24 @@ std::string GetLatestVersion() {
 }
 
 void OpenReleasesPage() {
+#ifdef _WIN32
   ShellExecuteW(nullptr, L"open", kReleasesPage, nullptr, nullptr, SW_SHOWNORMAL);
+#else
+  // The desktop's browser (in Steam's Game Mode, Steam's).
+  std::thread([] {
+    char program[] = "xdg-open";
+    char url[sizeof(kReleasesPage)];
+    std::memcpy(url, kReleasesPage, sizeof(kReleasesPage));
+    char* argv[] = {program, url, nullptr};
+    pid_t pid = 0;
+    if (posix_spawnp(&pid, program, nullptr, nullptr, argv, environ) == 0) {
+      int status = 0;
+      waitpid(pid, &status, 0);
+    } else {
+      REXLOG_WARN("[update] could not open the releases page (xdg-open is missing)");
+    }
+  }).detach();
+#endif
 }
 
 }  // namespace aegis_wing
