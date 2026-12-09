@@ -3,6 +3,7 @@
 #   Aegis-Wing-XBLA-Recomp-v<VERSION>-linux-x86_64.tar.gz, holding one folder "Aegis Wing/":
 #     Aegis Wing.sh        starts the game; imports the player's own package the first time
 #     README.txt, licenses/
+#     recomplauncher.json  how RecompLauncher sets up and starts this release
 #     resources/runtime/   the game ("Aegis Wing"), its .so files and aegis_wing_setup
 # The game data is imported into resources/assets and the saves and settings live in
 # resources/userdata, as in the Windows release. The release carries no game content: the
@@ -23,6 +24,11 @@ for f in aegis_wing aegis_wing_setup; do
   [ -f "$BUILD/$f" ] || { echo "missing $BUILD/$f - build first" >&2; exit 1; }
 done
 [ -d "$SDK/thirdparty" ] || { echo "REXSDK_DIR not found in $BUILD/CMakeCache.txt" >&2; exit 1; }
+[ -f "$ROOT/recomplauncher.json" ] || { echo "missing $ROOT/recomplauncher.json" >&2; exit 1; }
+if command -v python3 >/dev/null 2>&1; then
+  python3 -c 'import json, sys; json.load(open(sys.argv[1], encoding="utf-8"))' "$ROOT/recomplauncher.json" ||
+    { echo "recomplauncher.json is not valid JSON" >&2; exit 1; }
+fi
 command -v patchelf >/dev/null 2>&1 || { echo "patchelf not found: install it" >&2; exit 1; }
 
 rm -rf "$OUT/staging-linux" "$OUT/$NAME.tar.gz"
@@ -31,6 +37,8 @@ mkdir -p "$RUNTIME" "$STAGE/licenses/third-party"
 # Release root.
 install -m 755 "$PKG/linux/Aegis Wing.sh" "$STAGE/Aegis Wing.sh"
 sed "s/@VERSION@/$VERSION/g" "$PKG/linux/README.txt" > "$STAGE/README.txt"
+# RecompLauncher reads it from the top of the release, never from the repo.
+install -m 644 "$ROOT/recomplauncher.json" "$STAGE/recomplauncher.json"
 
 # resources/runtime: the game finds its .so files beside itself ($ORIGIN only, never a
 # build folder) and its data in resources/assets and resources/userdata because it runs
@@ -84,12 +92,15 @@ SPIRV-Headers spirv-headers/LICENSE
 Vulkan-Headers vulkan-headers/LICENSE.md
 LICENCES
 
-# Audit: the four root items, no game data, no user state, nothing naming the builder.
+# Audit: the five root items, no game data, no user state, nothing naming the builder.
 bad=0
 for item in "$STAGE"/* "$STAGE"/.[!.]*; do
   [ -e "$item" ] || continue
-  case "$(basename "$item")" in "Aegis Wing.sh"|README.txt|licenses|resources) ;;
+  case "$(basename "$item")" in "Aegis Wing.sh"|README.txt|recomplauncher.json|licenses|resources) ;;
     *) echo "AUDIT: unexpected item in the release root: $item" >&2; bad=1 ;; esac
+done
+for item in "Aegis Wing.sh" README.txt recomplauncher.json licenses resources; do
+  [ -e "$STAGE/$item" ] || { echo "AUDIT: missing from the release root: $item" >&2; bad=1; }
 done
 [ "$(ls -A "$STAGE/resources")" = runtime ] || { echo "AUDIT: resources holds more than runtime" >&2; bad=1; }
 while IFS= read -r -d '' f; do

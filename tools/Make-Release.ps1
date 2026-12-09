@@ -3,6 +3,7 @@
 #   Aegis Wing\
 #     Aegis Wing.exe              the launcher: the only program to open
 #     README.txt
+#     recomplauncher.json         how RecompLauncher sets up and starts this release
 #     licenses\
 #     resources\
 #       runtime\                  the game (Aegis Wing.exe, rexruntime.dll,
@@ -79,6 +80,11 @@ foreach ($file in @("README.txt", "aegis_wing.toml", "player_names.txt", "aegis_
         throw "Required packaging file is missing: packaging\$file"
     }
 }
+# RecompLauncher reads recomplauncher.json from the top of the release, never from the repo.
+$manifest = Join-Path $projectRoot "recomplauncher.json"
+if (-not (Test-Path -LiteralPath $manifest -PathType Leaf)) { throw "Required file is missing: recomplauncher.json" }
+try { $null = [IO.File]::ReadAllText($manifest) | ConvertFrom-Json }
+catch { throw "recomplauncher.json is not valid JSON: $($_.Exception.Message)" }
 
 # The launcher copies a previous install's menu archive as it is only when it is
 # exactly the archive this release's menu patch produces; its constant must match
@@ -109,8 +115,9 @@ foreach ($dir in @($stageRoot, $licensesStage, $runtimeStage)) {
     New-Item -ItemType Directory -Path $dir -Force | Out-Null
 }
 
-# Release root: the launcher, README and licences.
+# Release root: the launcher, README, RecompLauncher's manifest and licences.
 Copy-Item -LiteralPath $launcher -Destination $stageRoot
+Copy-Item -LiteralPath $manifest -Destination $stageRoot
 $readme = [System.IO.File]::ReadAllText((Join-Path $packagingRoot "README.txt")).Replace("@VERSION@", $Version)
 $readme = $readme -replace "`r?`n", "`r`n"  # Notepad-friendly line endings
 [System.IO.File]::WriteAllText((Join-Path $stageRoot "README.txt"), $readme, (New-Object System.Text.UTF8Encoding($false)))
@@ -211,14 +218,15 @@ foreach ($name in $thirdPartyLicenses.Keys) {
     Copy-Item -LiteralPath $source -Destination (Join-Path $thirdPartyStage "$name.txt")
 }
 
-# --- 3. Audit: only the four root items, nothing from the game package, no
+# --- 3. Audit: only the five root items, nothing from the game package, no
 # debug output, no user state ---------------------------------------------------------
+$rootItems = @($exeName, "README.txt", "recomplauncher.json", "licenses", "resources")
 foreach ($item in @(Get-ChildItem -LiteralPath $stageRoot -Force)) {
-    if (@($exeName, "README.txt", "licenses", "resources") -notcontains $item.Name) {
+    if ($rootItems -notcontains $item.Name) {
         throw "Unexpected item in the release root: $($item.Name)"
     }
 }
-foreach ($required in @($exeName, "README.txt", "licenses", "resources")) {
+foreach ($required in $rootItems) {
     if (-not (Test-Path -LiteralPath (Join-Path $stageRoot $required))) { throw "Missing from the release root: $required" }
 }
 foreach ($item in @(Get-ChildItem -LiteralPath (Join-Path $stageRoot "resources") -Force)) {
@@ -329,6 +337,6 @@ Write-Host "Folder:  $stageRoot"
 Write-Host "ZIP:     $zipPath"
 Write-Host "Root:    $(@(Get-ChildItem -LiteralPath $stageRoot | ForEach-Object Name) -join ', ')"
 Write-Host "Runtime: $(@(Get-ChildItem -LiteralPath $runtimeStage -File).Count) files in resources\runtime"
-Write-Host "Audit:   only the four root items; no forbidden items; $assetComparisons same-size game files compared, none identical"
+Write-Host "Audit:   only the five root items; no forbidden items; $assetComparisons same-size game files compared, none identical"
 Write-Host ("Size:    {0:N2} MB uncompressed; {1:N2} MB ZIP" -f ($releaseSize / 1MB), ($zip.Length / 1MB))
 Write-Host "SHA256:  $($hash.Hash)"
