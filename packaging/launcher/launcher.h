@@ -60,6 +60,10 @@ void Log(const std::wstring& line);
 // Cheap checks only (no hashing): the runtime files and a finished import.
 // *missing names the first missing file.
 bool IsInstalled(const Paths& p, std::wstring* missing);
+// The imported menu archive is the one this release makes (it hashes the
+// archive, so not for every start). False after an update that changed the
+// PC menus: the game data must then be imported again from the package.
+bool MenusCurrent(const Paths& p);
 // Puts back resources\assets from .assets-previous if an import was cut off
 // in the middle of swapping the folders. Safe to call any time.
 void RecoverInterruptedSwap(const Paths& p);
@@ -104,6 +108,7 @@ using Report = std::function<void(int percent, const std::wstring& phase, const 
 struct ImportResult {
   bool ok = false;
   bool cancelled = false;
+  bool bad_source = false;  // it failed because of the chosen file or folder, not this PC
   std::wstring message;    // why it failed
   std::wstring migrated;   // what was carried over from a previous install
 };

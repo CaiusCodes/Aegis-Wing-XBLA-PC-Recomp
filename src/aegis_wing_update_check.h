@@ -9,12 +9,17 @@ namespace aegis_wing {
 
 enum class UpdateState { kIdle, kChecking, kUpToDate, kAvailable, kFailed };
 
-// Starts a check on a background thread (ignored while one is running).
+// Started by RecompLauncher (RECOMPLAUNCHER=1), which installs every release
+// itself: then there is no check of our own and Settings says so.
+bool UpdatedByRecompLauncher();
+// Starts a check on a background thread (ignored while one is running, and
+// under RecompLauncher).
 void StartUpdateCheck();
 UpdateState GetUpdateState();
 // The newest release's version ("0.9.3") once a check has finished.
 std::string GetLatestVersion();
-// Opens the project's releases page in the default browser.
+// Opens the project's releases page in the default browser (not under
+// RecompLauncher).
 void OpenReleasesPage();
 
 }  // namespace aegis_wing

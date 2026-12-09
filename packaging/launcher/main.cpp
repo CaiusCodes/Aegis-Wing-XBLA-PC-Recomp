@@ -11,6 +11,14 @@
 //   Exit code 0 imported, 1 failed, 2 several packages found (pass --package), 3 none found,
 //   4 the save folder could not be changed.
 //
+// RecompLauncher's setup step (recomplauncher.json "prepare"; no window):
+//   --prepare [--package=<file or folder>]
+//   Imports the game data like --setup --unattended, printing "progress <0..1> <text>"
+//   lines on stdout. Already imported by this release: prints "progress 1 Already built"
+//   and needs no package (RecompLauncher runs the step again after every release). A
+//   wrong package: "wrong-input game <reason>". Exit code 0 ready, 1 failed, 3 no
+//   package given. --package=<path> (one argument) works for the other modes too.
+//
 // Any other arguments are passed on to the game.
 //
 // A GUI-subsystem program, so starting it never flashes a console.
@@ -67,12 +75,99 @@ int RunUnattended(Paths p, const SetupOptions& options, const std::wstring& extr
   return 0;
 }
 
+// A line on stdout (UTF-8) for RecompLauncher, which reads the step's output
+// through a pipe. This is a GUI-subsystem program, so with no pipe there is
+// nowhere to write and the line only goes to the log.
+void Print(const std::wstring& line) {
+  Log(L"prepare: " + line);
+  HANDLE out = GetStdHandle(STD_OUTPUT_HANDLE);
+  if (!out || out == INVALID_HANDLE_VALUE) return;
+  const std::string text = Narrow(line) + "\n";
+  DWORD written = 0;
+  WriteFile(out, text.data(), static_cast<DWORD>(text.size()), &written, nullptr);
+}
+
+// "PREPARING THE PC MENUS" -> "Preparing the PC menus": the first letter, "PC",
+// "Aegis" and "Wing" keep their capitals.
+std::wstring Sentence(const std::wstring& caps) {
+  std::wstring s;
+  size_t start = 0;
+  while (start <= caps.size()) {
+    size_t end = caps.find(L' ', start);
+    if (end == std::wstring::npos) end = caps.size();
+    std::wstring word = caps.substr(start, end - start);
+    if (word != L"PC") {
+      for (size_t i = (s.empty() || word == L"AEGIS" || word == L"WING") ? 1 : 0; i < word.size(); ++i)
+        word[i] = static_cast<wchar_t>(towlower(word[i]));
+    }
+    s += (s.empty() ? L"" : L" ") + word;
+    start = end + 1;
+  }
+  return s;
+}
+
+// 42 -> "0.42", 100 -> "1" (no locale involved).
+std::wstring Fraction(int percent) {
+  percent = std::clamp(percent, 0, 100);
+  if (percent == 100) return L"1";
+  wchar_t text[8];
+  swprintf(text, 8, L"0.%02d", percent);
+  return text;
+}
+
+// --prepare: RecompLauncher's setup step (see the top of this file).
+int RunPrepare(const Paths& p, const std::wstring& package) {
+  Log(L"RecompLauncher setup step");
+  RecoverInterruptedSwap(p);
+  std::wstring missing;
+  const bool installed = IsInstalled(p, &missing);
+  if (installed && MenusCurrent(p)) {
+    // Imported by this release (the game data stays through updates): nothing to do.
+    EnsureSettings(p);
+    Print(L"progress 1 Already built");
+    return 0;
+  }
+  if (package.empty()) {
+    // RecompLauncher asks for the copy when this fails.
+    Print(installed ? L"This release changes the game's PC menus, so it needs your Aegis Wing package once more. "
+                      L"Choose it and set up again."
+                    : L"Choose your Aegis Wing Xbox Live Arcade package (the file named "
+                      L"22A577908CBB1AA2BC3B0D138F5D636EC6563CA158) and set up again.");
+    return 3;
+  }
+  std::wstring why;
+  const std::vector<Source> found = SourcesIn(package, &why);
+  if (found.size() != 1) {
+    Print(L"wrong-input game " +
+          (found.empty() ? why : L"That folder holds more than one Aegis Wing package. Choose the package file itself."));
+    return 1;
+  }
+  Print(L"progress 0 Checking your package");
+  std::atomic<bool> cancel{false};
+  int last_percent = -1;
+  // Saves carry over only from a previous install picked as the copy: RecompLauncher's
+  // library folder is not searched for other installs.
+  const fs::path saves_from = found[0].kind == SourceKind::PreviousInstall ? found[0].path : fs::path();
+  const ImportResult result =
+      Import(p, found[0], saves_from, cancel, [&](int percent, const std::wstring& phase, const std::wstring& detail) {
+        if (percent == last_percent || percent >= 100) return;
+        last_percent = percent;
+        Print(L"progress " + Fraction(percent) + L" " + Sentence(phase) + (detail.empty() ? L"" : L": " + detail));
+      });
+  if (!result.ok) {
+    Print((result.bad_source ? L"wrong-input game " : L"") + result.message);
+    return 1;
+  }
+  Print(L"progress 1 Game data imported");
+  return 0;
+}
+
 }  // namespace
 
 int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int) {
   int argc = 0;
   LPWSTR* argv = CommandLineToArgvW(GetCommandLineW(), &argc);
-  bool setup = false, unattended = false;
+  bool setup = false, unattended = false, prepare = false;
   std::wstring extras, save_folder;
   SetupOptions options;
   for (int i = 1; i < argc; ++i) {
@@ -81,6 +176,10 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int) {
       setup = true;
     } else if (arg == L"--unattended") {
       unattended = true;
+    } else if (arg == L"--prepare") {
+      prepare = true;
+    } else if (arg.rfind(L"--package=", 0) == 0) {
+      options.package = arg.substr(10);
     } else if (arg == L"--package" && i + 1 < argc) {
       options.package = argv[++i];
     } else if (arg == L"--extras" && i + 1 < argc) {
@@ -97,6 +196,28 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int) {
 
   const Paths p = MakePaths();
   CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE);
+
+  // Setup (the window, unattended or --prepare) runs once at a time per folder.
+  std::wstring mutex_name = L"Local\\AegisWingSetup-";
+  for (wchar_t c : p.root.wstring()) mutex_name += (c == L'\\' || c == L':') ? L'_' : static_cast<wchar_t>(towlower(c));
+  if (mutex_name.size() > 250) mutex_name.resize(250);
+
+  // RecompLauncher's setup step: import only, never a window, never the game.
+  if (prepare) {
+    LogTo(p.logs);
+    HANDLE mutex = CreateMutexW(nullptr, TRUE, mutex_name.c_str());
+    int code;
+    if (mutex && GetLastError() == ERROR_ALREADY_EXISTS) {
+      Print(L"Aegis Wing's own setup window is open for this folder. Close it, then set up again.");
+      code = 1;
+    } else {
+      code = RunPrepare(p, options.package);
+      if (mutex) ReleaseMutex(mutex);
+    }
+    if (mutex) CloseHandle(mutex);
+    CoUninitialize();
+    return code;
+  }
 
   // The normal case: everything is in place, so start the game at once.
   std::wstring missing;
@@ -141,9 +262,6 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int) {
   }
 
   // Setup. One window per folder: a second launch brings the first to the front.
-  std::wstring mutex_name = L"Local\\AegisWingSetup-";
-  for (wchar_t c : p.root.wstring()) mutex_name += (c == L'\\' || c == L':') ? L'_' : static_cast<wchar_t>(towlower(c));
-  if (mutex_name.size() > 250) mutex_name.resize(250);
   HANDLE mutex = CreateMutexW(nullptr, TRUE, mutex_name.c_str());
   if (mutex && GetLastError() == ERROR_ALREADY_EXISTS) {
     if (HWND other = FindWindowW(L"AegisWingSetup", nullptr)) {

@@ -27,11 +27,17 @@
 //               except finishing an interrupted folder swap)
 //   --find      print what would be imported, one per line (changes nothing)
 //   --progress  progress for "zenity --progress" on stdout; messages on stderr
+//   --prepare   RecompLauncher's setup step (recomplauncher.json "prepare", run
+//               by "Aegis Wing.sh --prepare"): imports from PACKAGE or FOLDER
+//               only, printing "progress <0..1> <text>" lines on stdout. Already
+//               imported by this release: "progress 1 Already built", no PACKAGE
+//               needed. A wrong package: "wrong-input game <reason>".
 //   --root DIR  the release folder (default: two folders above this program)
 //   --version, --help
 //
 // Exit codes: 0 done, 1 the import failed (nothing was changed), 2 bad usage
-// or not in a release, 3 not imported (--check), 4 no package found.
+// or not in a release, 3 not imported (--check; --prepare: no PACKAGE given),
+// 4 no package found.
 #include <algorithm>
 #include <cctype>
 #include <cstdint>
@@ -168,6 +174,7 @@ class Sha256 {
 
 // ------------------------------------------------------- output and log --
 bool g_progress = false;  // --progress: zenity's format on stdout
+bool g_prepare = false;   // --prepare: RecompLauncher's "progress" lines on stdout
 std::ofstream g_log;
 std::string g_home;  // shown as "~" in messages and the log
 
@@ -211,9 +218,45 @@ void Say(const std::string& line) {
   Log(line);
 }
 
+// "PREPARING THE PC MENUS" -> "Preparing the PC menus": the first letter, "PC",
+// "Aegis" and "Wing" keep their capitals.
+std::string Sentence(const std::string& caps) {
+  std::string s;
+  size_t start = 0;
+  while (start <= caps.size()) {
+    size_t end = caps.find(' ', start);
+    if (end == std::string::npos) end = caps.size();
+    std::string word = caps.substr(start, end - start);
+    if (word != "PC") {
+      for (size_t i = (s.empty() || word == "AEGIS" || word == "WING") ? 1 : 0; i < word.size(); ++i)
+        word[i] = static_cast<char>(std::tolower(static_cast<unsigned char>(word[i])));
+    }
+    s += (s.empty() ? "" : " ") + word;
+    start = end + 1;
+  }
+  return s;
+}
+
+// 42 -> "0.42", 100 -> "1" (no locale involved).
+std::string Fraction(int percent) {
+  percent = std::clamp(percent, 0, 100);
+  if (percent == 100) return "1";
+  return std::string(percent < 10 ? "0.0" : "0.") + std::to_string(percent);
+}
+
 void Progress(int percent, const std::string& phase, const std::string& detail) {
   static std::string last_phase;
   static int last_tenth = -1;
+  static int last_percent = -1;
+  if (g_prepare) {
+    // The step's own last line says it is done; one line per percent.
+    if (percent >= 100 || percent == last_percent) return;
+    last_percent = percent;
+    const std::string text = Sentence(phase);
+    std::cout << "progress " << Fraction(percent) << " " << text << (detail.empty() ? "" : ": " + detail) << std::endl;
+    Log("prepare: progress " + Fraction(percent) + " " + text);
+    return;
+  }
   if (g_progress) {
     std::cout << percent << "\n# " << phase << (detail.empty() ? "" : "  -  " + detail) << std::endl;
     return;
@@ -740,7 +783,8 @@ std::vector<Source> DetectSources(const Paths& p) {
 // ---------------------------------------------------------------- import --
 struct Result {
   bool ok = false;
-  std::string message;  // why it failed
+  bool bad_source = false;  // it failed because of the chosen file or folder, not this PC
+  std::string message;      // why it failed
 };
 
 std::string Stats(int files, int total_files, uint64_t done, uint64_t total) {
@@ -762,6 +806,12 @@ Result Import(const Paths& p, const Source& source) {
     result.message = message;
     Log("FAILED: " + message);
     return result;
+  };
+  // A failure caused by the chosen file or folder (not by this PC): --prepare
+  // reports it as RecompLauncher's wrong-input, so the player can pick another.
+  auto bad = [&](const std::string& message) {
+    result.bad_source = true;
+    return fail(message);
   };
   Log(std::string("Import ") + AEGISWING_VERSION + " from " + Describe(source));
 
@@ -802,13 +852,13 @@ Result Import(const Paths& p, const Source& source) {
   if (source.kind == Kind::Package) {
     std::string why;
     uint64_t bytes = 0;
-    if (!CheckPackageHeader(source.path, &why, &bytes)) return fail(why);
+    if (!CheckPackageHeader(source.path, &why, &bytes)) return bad(why);
     package = std::make_unique<stfs::Package>();
     std::wstring package_why;
-    if (!package->Open(source.path, &package_why)) return fail(Ascii(package_why));
+    if (!package->Open(source.path, &package_why)) return bad(Ascii(package_why));
     for (const wchar_t* name : aw::kRequiredGameFiles) {
       if (!package->Find(name))
-        return fail("This package does not contain " + Ascii(name) + ". It may be damaged or incomplete.");
+        return bad("This package does not contain " + Ascii(name) + ". It may be damaged or incomplete.");
     }
     Sha256 sha;
     if (!package->Read(
@@ -818,33 +868,33 @@ Result Import(const Paths& p, const Source& source) {
               return true;
             },
             &package_why))
-      return fail(Ascii(package_why));
+      return bad(Ascii(package_why));
     const std::string hash = sha.Hex();
     Log("default.xex SHA-256 " + hash);
     if (hash != aw::kXexSha256)
-      return fail("This Aegis Wing package carries a different build of the game program than the one this port "
-                  "was made from, so it cannot be used. Nothing was changed. If you have a different version of "
-                  "the game, please report it with resources/runtime/logs/setup.log.");
+      return bad("This Aegis Wing package carries a different build of the game program than the one this port "
+                 "was made from, so it cannot be used. Nothing was changed. If you have a different version of "
+                 "the game, please report it with resources/runtime/logs/setup.log.");
     total = package->total_file_bytes();
     for (const stfs::Entry& e : package->entries()) total_files += e.directory ? 0 : 1;
   } else {
     const bool loose = source.kind == Kind::GameFiles;
     for (const wchar_t* name : aw::kRequiredGameFiles) {
       if (!IsFile(copy_root / DiskPath(name)))
-        return fail((loose ? "These game files are missing " : "The previous install is missing ") + Ascii(name) +
-                    ". Choose your Xbox 360 package instead.");
+        return bad((loose ? "These game files are missing " : "The previous install is missing ") + Ascii(name) +
+                   ". Choose your Xbox 360 package instead.");
     }
     const std::string hash = HashFile(copy_root / "default.xex");
     Log((loose ? "game files default.xex SHA-256 " : "previous default.xex SHA-256 ") + hash);
     if (hash != aw::kXexSha256)
-      return fail(loose ? "These game files are a different build of the game program than the one this port was "
-                          "made from, so they cannot be used. Nothing was changed. If you have a different version "
-                          "of the game, please report it with resources/runtime/logs/setup.log."
-                        : "The previous install holds a different build of the game program. Choose your Xbox 360 "
-                          "package instead.");
+      return bad(loose ? "These game files are a different build of the game program than the one this port was "
+                         "made from, so they cannot be used. Nothing was changed. If you have a different version "
+                         "of the game, please report it with resources/runtime/logs/setup.log."
+                       : "The previous install holds a different build of the game program. Choose your Xbox 360 "
+                         "package instead.");
     if (!loose && !MenusCurrent(source.path))
-      return fail("The previous install is from an older release, so its menu files are out of date. Choose your "
-                  "Xbox 360 package instead.");
+      return bad("The previous install is from an older release, so its menu files are out of date. Choose your "
+                 "Xbox 360 package instead.");
     for (fs::recursive_directory_iterator it(copy_root, fs::directory_options::skip_permission_denied, ec), end;
          !ec && it != end; it.increment(ec)) {
       std::error_code type_ec;
@@ -909,7 +959,7 @@ Result Import(const Paths& p, const Source& source) {
       write_ok = write_ok && !out.fail();
       if (!write_ok) return fail("Could not write " + Show(target) + ". Is the disk full?");
       if (!read_ok)
-        return fail(package_why.empty() ? "Could not unpack " + Ascii(entry.path) + "." : Ascii(package_why));
+        return bad(package_why.empty() ? "Could not unpack " + Ascii(entry.path) + "." : Ascii(package_why));
       ++files;
     }
     package.reset();  // the package is closed before anything else happens
@@ -994,13 +1044,14 @@ Result Import(const Paths& p, const Source& source) {
 
 void Usage() {
   std::cout << "Aegis Wing " AEGISWING_VERSION " setup: imports the game data from your own Xbox 360 package.\n\n"
-               "  aegis_wing_setup [--check | --find] [--progress] [--root DIR] [PACKAGE | FOLDER]\n\n"
+               "  aegis_wing_setup [--check | --find | --prepare] [--progress] [--root DIR] [PACKAGE | FOLDER]\n\n"
                "With no PACKAGE or FOLDER it looks in the Aegis Wing folder and the folders in it.\n"
                "A FOLDER may hold the package, the extracted game files, or another copy of this\n"
                "release. The package is only read, never changed.\n\n"
                "  --check     exit 0 if the game data is imported, 3 if not\n"
                "  --find      list what would be imported, change nothing\n"
                "  --progress  progress for zenity --progress on stdout, messages on stderr\n"
+               "  --prepare   RecompLauncher's setup step: import only, \"progress\" lines on stdout\n"
                "  --root DIR  the Aegis Wing folder (default: two folders above this program)\n";
 }
 
@@ -1017,6 +1068,8 @@ int main(int argc, char** argv) {
       find = true;
     } else if (arg == "--progress") {
       g_progress = true;
+    } else if (arg == "--prepare") {
+      g_prepare = true;
     } else if (arg == "--root" && i + 1 < argc) {
       root = argv[++i];
     } else if (arg == "--version") {
@@ -1064,6 +1117,47 @@ int main(int argc, char** argv) {
   if (check) {
     RecoverInterruptedSwap(p);
     return Imported(p) ? 0 : 3;
+  }
+
+  // RecompLauncher's setup step: import once, never start the game. Everything
+  // goes to stdout (the launcher shows the last lines when the step fails, so
+  // the reason is printed last).
+  if (g_prepare) {
+    g_progress = false;
+    fs::create_directories(p.logs, ec);
+    g_log.open(p.logs / "setup.log", std::ios::app);
+    Log("RecompLauncher setup step");
+    RecoverInterruptedSwap(p);
+    const bool imported = Imported(p);
+    if (imported && MenusCurrent(p.resources)) {
+      // Imported by this release (the game data stays through updates): nothing to do.
+      EnsureSettings(p);
+      Say("progress 1 Already built");
+      return 0;
+    }
+    if (chosen.empty()) {
+      // RecompLauncher asks for the copy when this fails.
+      Say(imported ? "This release changes the game's PC menus, so it needs your Aegis Wing package once more. "
+                     "Choose it and set up again."
+                   : "Choose your Aegis Wing Xbox Live Arcade package (the file named "
+                     "22A577908CBB1AA2BC3B0D138F5D636EC6563CA158) and set up again.");
+      return 3;
+    }
+    std::string why;
+    const std::vector<Source> found = SourcesIn(p, chosen, &why);
+    if (found.size() != 1) {
+      Say("wrong-input game " +
+          (found.empty() ? why : "That folder holds more than one Aegis Wing package. Choose the package file itself."));
+      return 1;
+    }
+    Say("progress 0 Checking your package");
+    const Result result = Import(p, found[0]);
+    if (!result.ok) {
+      Say((result.bad_source ? "wrong-input game " : "") + result.message);
+      return 1;
+    }
+    Say("progress 1 Game data imported");
+    return 0;
   }
 
   std::vector<Source> sources;

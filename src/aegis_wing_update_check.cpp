@@ -17,6 +17,7 @@ extern char** environ;
 #include <algorithm>
 #include <atomic>
 #include <cctype>
+#include <cstdlib>
 #include <mutex>
 #include <string>
 #include <thread>
@@ -165,7 +166,18 @@ std::string TagName(const std::string& json) {
 
 }  // namespace
 
+bool UpdatedByRecompLauncher() {
+  static const bool recomplauncher = [] {
+    const char* value = std::getenv("RECOMPLAUNCHER");
+    const bool set = value && std::string(value) == "1";
+    if (set) REXLOG_INFO("[update] started by RecompLauncher, which keeps the game up to date");
+    return set;
+  }();
+  return recomplauncher;
+}
+
 void StartUpdateCheck() {
+  if (UpdatedByRecompLauncher()) return;
   UpdateState expected = g_state.load();
   if (expected == UpdateState::kChecking ||
       !g_state.compare_exchange_strong(expected, UpdateState::kChecking)) {
@@ -200,6 +212,7 @@ std::string GetLatestVersion() {
 }
 
 void OpenReleasesPage() {
+  if (UpdatedByRecompLauncher()) return;
 #ifdef _WIN32
   ShellExecuteW(nullptr, L"open", kReleasesPage, nullptr, nullptr, SW_SHOWNORMAL);
 #else

@@ -9,6 +9,13 @@
 #   ./"Aegis Wing.sh"                       start (import first if needed)
 #   ./"Aegis Wing.sh" --setup [package]     import again (from <package>, or pick one)
 #   ./"Aegis Wing.sh" --package <package>   import from <package> if needed, then start
+#   ./"Aegis Wing.sh" --prepare [--package=<package>]
+#                                           RecompLauncher's setup step: import only, no
+#                                           dialogs, "progress" lines on stdout
+#
+# Under RecompLauncher (recomplauncher.json) --prepare imports once; after that (and after
+# every update that keeps the game's PC menus) it prints "progress 1 Already built" and needs
+# no package. <package> may also be the folder of extracted game files (with default.xex).
 #
 # Other arguments go to the game. Steam Deck / Steam: add this file as a non-Steam game;
 # no Proton is needed.
@@ -20,11 +27,13 @@ GAME="$RUNTIME/Aegis Wing"
 SETUP="$RUNTIME/aegis_wing_setup"
 TITLE="Aegis Wing"
 NL=$'\n'
+PREPARE=0  # --prepare: RecompLauncher's setup step, which shows what we print
 
 have_desktop() { [ -n "${DISPLAY:-}${WAYLAND_DISPLAY:-}" ]; }
 
 say() {  # say error|msgbox TEXT: a message box when a desktop is there, else the terminal
   local kind="$1"; shift
+  if [ "$PREPARE" = 1 ]; then printf '%s\n' "$*"; return; fi
   if command -v kdialog >/dev/null 2>&1 && have_desktop; then
     kdialog --title "$TITLE" "--$kind" "$*" 2>/dev/null && return
   elif command -v zenity >/dev/null 2>&1 && have_desktop; then
@@ -68,6 +77,8 @@ while [ $# -gt 0 ]; do
   case "$1" in
     --setup) setup=1; if [ $# -gt 1 ] && [ "${2#--}" = "$2" ]; then package="$2"; shift; fi ;;
     --package) package="${2:-}"; [ $# -gt 1 ] && shift ;;
+    --package=*) package="${1#--package=}" ;;
+    --prepare) PREPARE=1 ;;
     *) args+=("$1") ;;
   esac
   shift
@@ -92,6 +103,12 @@ if command -v ldd >/dev/null 2>&1; then
     say error "Aegis Wing cannot start on this system. Missing:${NL}${missing}${NL}${NL}${hint}"
     exit 1
   fi
+fi
+
+# RecompLauncher's setup step: import once (resources/runtime/aegis_wing_setup --prepare
+# prints its progress and, last, why it failed), never start the game.
+if [ "$PREPARE" = 1 ]; then
+  exec "$SETUP" --prepare ${package:+"$package"}
 fi
 
 if [ "$setup" = 1 ] || ! "$SETUP" --check; then

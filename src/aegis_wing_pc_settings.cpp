@@ -1318,6 +1318,9 @@ void AegisWingPcSettingsDialog::OnDraw(ImGuiIO& io) {
     case aegis_wing::UpdateState::kFailed: update_value = "Not reachable"; break;
     default: update_value = "Check Now"; break;
   }
+  // Under RecompLauncher, which installs every release, there is no check of our own.
+  const bool updates_elsewhere = aegis_wing::UpdatedByRecompLauncher();
+  if (updates_elsewhere) update_value = "RecompLauncher";
   std::array<std::string_view, kRowCount> values = {
       name_value,
       sound_value,
@@ -1464,6 +1467,9 @@ void AegisWingPcSettingsDialog::OnDraw(ImGuiIO& io) {
         break;
       default: break;
     }
+    if (updates_elsewhere) {
+      update_description = "RecompLauncher keeps Aegis Wing up to date. Check for updates there.";
+    }
     if (!update_description.empty()) description = update_description;
   }
   if (selected_row_ == kRowRenderScale && AegisWingApp::IsSettingsFromPause()) {
@@ -1487,8 +1493,9 @@ void AegisWingPcSettingsDialog::OnDraw(ImGuiIO& io) {
                      layout.Point(640.0f, 682.0f),
                      IM_COL32(240, 242, 245, 255),
                      "Enter  Save        Esc  Cancel", 1.5f * scale);
-  } else if (display_page_) {
-    // Everything on the Display page applies at once: just Back.
+  } else if (display_page_ || (selected_row_ == kRowUpdates && updates_elsewhere)) {
+    // Everything on the Display page applies at once, and Check for Updates
+    // does nothing under RecompLauncher: just Back.
     DrawButtonHints(draw_list, bold_font, regular_font, layout, scale,
                     {{aegis_wing::PadButton::kB, IM_COL32(200, 46, 46, 255), "B", "Back"}});
   } else {
