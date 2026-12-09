@@ -665,7 +665,9 @@ void FindPackages(const fs::path& folder, int depth, Search& search, std::vector
     if (++search.entries > kSearchEntryLimit) return;
     const fs::directory_entry& entry = *it;
     std::error_code type_ec;
-    if (entry.is_symlink(type_ec)) continue;  // never follow links out of the folder
+    // A link to a file (a package linked in rather than copied) is followed; a
+    // link to a folder never is (it could lead out of the folder, or loop).
+    if (entry.is_symlink(type_ec) && !entry.is_regular_file(type_ec)) continue;
     if (entry.is_directory(type_ec)) {
       subfolders.push_back(entry.path());
     } else if (entry.is_regular_file(type_ec) && search.headers < kHeaderCheckLimit) {
@@ -748,7 +750,8 @@ std::vector<Source> DetectSources(const Paths& p) {
   for (fs::directory_iterator it(p.root, fs::directory_options::skip_permission_denied, ec), end; !ec && it != end;
        it.increment(ec)) {
     std::error_code type_ec;
-    if (it->is_symlink(type_ec)) continue;
+    // Links to files are followed (a linked package), links to folders are not.
+    if (it->is_symlink(type_ec) && !it->is_regular_file(type_ec)) continue;
     const std::string name = it->path().filename().string();
     if (it->is_directory(type_ec)) {
       if (EqualNoCase(name, "resources") || EqualNoCase(name, "licenses")) continue;
