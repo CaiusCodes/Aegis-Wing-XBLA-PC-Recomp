@@ -81,7 +81,7 @@ The installation is portable, with imported game files, saves and settings store
 ### Multiplayer
 
 - **Four-player local co-op** on one PC
-- **LAN multiplayer** and online play through Virtual LAN services
+- **LAN multiplayer** and online play through Virtual LAN services, with Windows and Linux players in the same game
 - Compatible with Radmin VPN, ZeroTier, Tailscale and Hamachi
 
 ![Aegis Wing Multiplayer Menu](docs/screenshots/multiplayer-menu.png)
