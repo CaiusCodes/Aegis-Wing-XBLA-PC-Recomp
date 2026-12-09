@@ -1,0 +1,110 @@
+{
+  "$schema": "https://recomplauncher.com/schema/recomplauncher.json",
+  "format": 1,
+  "name": "Aegis Wing XBLA PC Recomp",
+  "repo": "CaiusCodes/Aegis-Wing-XBLA-PC-Recomp",
+  "inputs": [
+    {
+      "id": "game",
+      "label": "Your Aegis Wing Xbox Live Arcade package (title ID 5841083C)",
+      "help": "The file named 22A577908CBB1AA2BC3B0D138F5D636EC6563CA158, copied from 5841083C/000D0000 on your own Xbox 360, or a folder of its extracted files (with default.xex).",
+      "formats": [{ "type": "file" }, { "type": "folder" }],
+      "check": { "ids": ["5841083C"] }
+    }
+  ],
+  "prepare": {
+    "program": ["Aegis Wing.exe", "Aegis Wing.sh"],
+    "args": ["--prepare", "--package={input:game}"],
+    "label": "Game data from your package",
+    "done": ["{install}/resources/assets/.aw-import-ok"],
+    "keeps_copy": true
+  },
+  "start": {
+    "program": ["resources/runtime/Aegis Wing.exe", "Aegis Wing.sh"]
+  },
+  "config": [
+    {
+      "id": "main",
+      "format": "toml",
+      "file": [{ "path": "{install}/resources/userdata/aegis_wing.toml" }],
+      "ensure": { "license_mask": "1", "mnk_mode": "true" }
+    }
+  ],
+  "settings": [
+    {
+      "id": "fullscreen",
+      "label": "Display Mode",
+      "group": "Display",
+      "choices": [
+        { "label": "Windowed", "set": { "fullscreen": "false" } },
+        { "label": "Fullscreen", "set": { "fullscreen": "true" } }
+      ],
+      "defaults": { "fullscreen": "true" }
+    },
+    {
+      "id": "render_scale",
+      "label": "Render Scale",
+      "help": "Draws the game sharper on faster graphics cards. 1x is the console's 1280x720.",
+      "group": "Display",
+      "choices": [
+        { "label": "1x", "set": { "aw_render_scale": "1" } },
+        { "label": "2x", "set": { "aw_render_scale": "2" } },
+        { "label": "3x", "set": { "aw_render_scale": "3" } }
+      ],
+      "defaults": { "aw_render_scale": "1" }
+    },
+    {
+      "id": "vsync",
+      "label": "VSync",
+      "help": "On stops tearing. G-Sync / FreeSync is smoothest on variable refresh screens. The game's speed is the same in every mode.",
+      "group": "Display",
+      "choices": [
+        { "label": "Off", "set": { "vsync": "false", "fixed_guest_vblank": "false" } },
+        { "label": "On", "set": { "vsync": "true", "fixed_guest_vblank": "false" } },
+        { "label": "G-Sync / FreeSync", "set": { "vsync": "false", "fixed_guest_vblank": "true" } }
+      ],
+      "defaults": { "vsync": "true", "fixed_guest_vblank": "false" }
+    },
+    {
+      "id": "upscaling",
+      "label": "Upscaling",
+      "help": "Off keeps the original look; Sharpen (AMD CAS) and FSR (AMD FSR 1) sharpen it.",
+      "group": "Display",
+      "choices": [
+        { "label": "Off", "set": { "present_effect": "\"bilinear\"" } },
+        { "label": "Sharpen", "set": { "present_effect": "\"cas\"" } },
+        { "label": "FSR", "set": { "present_effect": "\"fsr\"" } }
+      ],
+      "defaults": { "present_effect": "\"bilinear\"" }
+    },
+    {
+      "id": "anti_aliasing",
+      "label": "Anti-Aliasing",
+      "help": "Smooths jagged edges. FXAA is light; FXAA Extreme smooths more.",
+      "group": "Display",
+      "choices": [
+        { "label": "Off", "set": { "swap_post_effect": "\"none\"" } },
+        { "label": "FXAA", "set": { "swap_post_effect": "\"fxaa\"" } },
+        { "label": "FXAA Extreme", "set": { "swap_post_effect": "\"fxaa_extreme\"" } }
+      ],
+      "defaults": { "swap_post_effect": "\"none\"" }
+    }
+  ],
+  "saves": [
+    "{install}/resources/userdata/5841083C",
+    "{install}/resources/userdata/high_scores.tsv",
+    "{install}/resources/userdata/leaderboards",
+    "{install}/resources/userdata/achievements"
+  ],
+  "folders": {
+    "game": [{ "path": "{install}/resources/assets" }],
+    "logs": [{ "path": "{install}/resources/runtime/logs" }]
+  },
+  "actions": [
+    { "id": "logs", "label": "Open Logs Folder", "open": "logs" }
+  ],
+  "system": {
+    "windows": { "version": "10" },
+    "linux": { "glibc": "2.38" }
+  }
+}
