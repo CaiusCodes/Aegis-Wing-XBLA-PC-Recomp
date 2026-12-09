@@ -1440,7 +1440,8 @@ void AegisWingPcSettingsDialog::OnDraw(ImGuiIO& io) {
                        layout.Point(704.0f, top + kRowMiddle),
                        IM_COL32(178, 220, 250, 255), "<");
     }
-    if (!typing_here) {
+    // Under RecompLauncher, Check for Updates does nothing: no arrow.
+    if (!typing_here && !(row == kRowUpdates && updates_elsewhere)) {
       DrawCenteredText(draw_list, bold_font, row_font_size,
                        layout.Point(934.0f, top + kRowMiddle),
                        IM_COL32(178, 220, 250, 255), ">");
