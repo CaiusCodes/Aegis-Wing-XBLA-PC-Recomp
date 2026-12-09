@@ -1,6 +1,6 @@
 # Aegis Wing XBLA PC Recomp
 
-A native Windows PC port of **Aegis Wing**, the 2007 Xbox Live Arcade co-op shoot-'em-up, built using [ReXGlue](https://github.com/rexglue/rexglue-sdk) static recompilation.
+A native PC port of **Aegis Wing**, the 2007 Xbox Live Arcade co-op shoot-'em-up, for Windows and Linux (including the Steam Deck), built using [ReXGlue](https://github.com/rexglue/rexglue-sdk) static recompilation.
 
 Play at **up to 4K and 60 FPS** with keyboard and mouse or an Xbox controller, four-player local co-op, and LAN / Virtual LAN multiplayer. No emulator required.
 
@@ -19,9 +19,11 @@ tip me on [Ko-fi](https://ko-fi.com/caiuscodes).
 
 ## Download & Installation
 
-**[Download the latest release](https://github.com/CaiusCodes/Aegis-Wing-XBLA-PC-Recomp/releases)**
+**[Download the latest release](https://github.com/CaiusCodes/Aegis-Wing-XBLA-PC-Recomp/releases)**, or get it through [RecompLauncher](https://recomplauncher.com/game/aegis-wing-xbla-pc-recomp), which sets the game up from your package and keeps it up to date.
 
-1. Download the latest ZIP and extract the **Aegis Wing** folder (not into Program Files).
+### Windows
+
+1. Download the `-windows-x64.zip` and extract the **Aegis Wing** folder (not into Program Files).
 2. Run `Aegis Wing.exe`.
 3. Select your Aegis Wing XBLA package using **Browse Package**, or place it alongside the executable for automatic detection. Game files already extracted from the package (a folder with `default.xex` and `Media`) work too.
 4. Choose your preferred options: Unlock Stage Select, fullscreen, desktop shortcut and where to keep your saves.
@@ -33,19 +35,27 @@ After setup, simply run `Aegis Wing.exe` to play. Your original game package is 
 
 **To reopen setup:** run `Aegis Wing.exe --setup` (for example from a shortcut).
 
+### Linux and Steam Deck
+
+1. Download the `-linux-x86_64.tar.gz` and extract it to a writable folder (`tar -xzf <file>`). You get one **Aegis Wing** folder.
+2. Run `Aegis Wing.sh`. A package placed in that folder (or in a `Game Package` folder inside it) is found automatically; otherwise you are asked to select it. For game files already extracted from the package, run `./"Aegis Wing.sh" --package <folder>`.
+3. Your package is checked, its game data is imported, and the game starts. From then on, `Aegis Wing.sh` starts the game straight away.
+
+**Steam Deck:** in Desktop Mode, run `Aegis Wing.sh` once to import your package, then add `Aegis Wing.sh` to Steam (**Games → Add a Non-Steam Game to My Library**). Don't choose a Proton version for it: it is a native Linux game. The Deck's controls work as an Xbox controller.
+
 The installation is portable, with imported game files, saves and settings stored inside the game folder, or your saves in a folder of your choice.
 
 ### System Requirements
 
-- Windows 10 or 11 (64-bit)
-- DirectX 12 or Vulkan-compatible graphics card
+- **Windows:** Windows 10 or 11 (64-bit) with a DirectX 12 or Vulkan graphics card
+- **Linux:** 64-bit x86 with a Vulkan driver and glibc 2.38 or newer: SteamOS 3 (Steam Deck), Ubuntu 24.04, Linux Mint 22, Fedora 39, Debian 13, Arch or later. Older distributions can run the Windows version under Proton.
 - Your own Aegis Wing XBLA package (Title ID `5841083C`, supported build only)
 
 ## Features
 
 ### Graphics & Performance
 
-- **Native PC Rendering:** DirectX 12 on NVIDIA, Vulkan on other graphics cards
+- **Native PC Rendering:** DirectX 12 on NVIDIA, Vulkan on other graphics cards and on Linux
 - **Up to 4K resolution** with fullscreen and windowed modes
 - **60 FPS** gameplay with V-Sync, G-Sync / FreeSync support and an optional FPS counter
 - **Render Scale:** 1x, 2x or 3x
@@ -98,15 +108,15 @@ Xbox controllers use the original console controls.
 
 ## Updates
 
-Check for new versions through **Help & Options → Settings → Check for Updates**. It asks GitHub for the newest release only when you choose it, and opens the download page if one is out.
+Check for new versions through **Help & Options → Settings → Check for Updates**. It asks GitHub for the newest release only when you choose it, and opens the download page if one is out. Installed through RecompLauncher, the game is updated by RecompLauncher instead, and the game itself never checks.
 
-To update, download the latest release ZIP and extract it over your existing installation. Your imported game files, saves and settings are kept.
+To update, download the latest release (ZIP or Linux tarball) and extract it over your existing installation. Your imported game files, saves and settings are kept.
 
 Older installations using a separate setup executable and `Game` folder can also be imported during setup.
 
 ## Known Limitations
 
-- Windows only.
+- Linux needs glibc 2.38 or newer (see System Requirements); there is no ARM build.
 - Only the supported Aegis Wing XBLA build (Title ID `5841083C`) is accepted.
 - Xbox LIVE features are replaced: multiplayer runs over LAN or Virtual LAN, and high scores are kept locally.
 - Windows SmartScreen may warn about the unsigned executable (choose **More info → Run anyway**).
@@ -116,7 +126,7 @@ Older installations using a separate setup executable and `Game` folder can also
 
 Found a bug? [Open a GitHub Issue](https://github.com/CaiusCodes/Aegis-Wing-XBLA-PC-Recomp/issues) and include your latest log from:
 
-`resources\runtime\logs\`
+`resources\runtime\logs\` (`resources/runtime/logs/` on Linux)
 
 **For performance or stuttering issues:**
 
@@ -126,7 +136,7 @@ Found a bug? [Open a GitHub Issue](https://github.com/CaiusCodes/Aegis-Wing-XBLA
 4. Attach the latest `aegis_wing_NNN.log` to your report.
 5. Set it back to `false` afterwards.
 
-Logs never contain your Windows user name.
+Logs never contain your user name: your home folder is written as `%USERPROFILE%` on Windows and `~` on Linux.
 
 ## Building from Source
 
@@ -148,6 +158,16 @@ cmake --build --preset win-amd64-release --parallel
 ```
 
 The game is built to `out/build/win-amd64-release/Aegis Wing.exe`. `.\tools\Make-Release.ps1` builds the release ZIP (launcher, game, README and licences; never any game data). After editing files in `rexglue-sdk`, save them back to the patch with `.\tools\Save-SdkPatch.ps1`; in a clone without submodules, `.\tools\Get-Sdk.ps1` fetches the SDK.
+
+**Linux:** generate the code as above (the code tools are PowerShell scripts), then build with Clang, lld, CMake, Ninja and patchelf (the releases are built on Ubuntu 24.04 with Clang 20):
+
+```bash
+cmake --preset linux-amd64-release -DCMAKE_EXE_LINKER_FLAGS=-fuse-ld=lld -DCMAKE_SHARED_LINKER_FLAGS=-fuse-ld=lld
+cmake --build out/build/linux-amd64-release
+bash tools/make_linux_release.sh out/build/linux-amd64-release
+```
+
+`tools/make_linux_release.sh` builds the release tarball, with the setup tool `aegis_wing_setup` and `Aegis Wing.sh`. `tools/test/deck` has the scripts used to build and test on a Steam Deck.
 
 ## Development & Credits
 
