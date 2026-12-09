@@ -42,7 +42,9 @@ $releaseRoot = Join-Path $projectRoot "out\release"
 $stagingRoot = Join-Path $releaseRoot ".package-staging"
 $releaseName = "Aegis Wing"
 $stageRoot = Join-Path $stagingRoot $releaseName
-$zipPath = Join-Path $releaseRoot ("Aegis-Wing-XBLA-Recomp-v{0}.zip" -f $Version)
+# The system and processor are in the name, as in the Linux tarball's: RecompLauncher
+# (and players) pick the file for their PC by those words.
+$zipPath = Join-Path $releaseRoot ("Aegis-Wing-XBLA-Recomp-v{0}-windows-x64.zip" -f $Version)
 $exeName = "Aegis Wing.exe"
 
 $gameExePath = Join-Path $buildRoot $exeName
